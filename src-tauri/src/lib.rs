@@ -1,3 +1,4 @@
+mod settings;
 mod tray;
 
 use bootpilot_core::backup::{create_backup, diff_backup};
@@ -6,15 +7,25 @@ use bootpilot_core::{
     create_backend, BackupDiff, BackupPayload, BootBackend, BootState, DiagnosticReport,
     FastStartupStatus, GrubStatus, RestoreResult, RtcMode, RtcStatus,
 };
-use std::sync::Arc;
+use settings::{AppInfo, AppSettings, AutoBackupItem, QuickBackupResult};
+use std::sync::{Arc, RwLock};
 use tauri::{AppHandle, Manager, State, WindowEvent, Wry};
 
 struct AppState {
     backend: Arc<dyn BootBackend>,
+    settings: RwLock<AppSettings>,
 }
 
 fn map_err<E: std::fmt::Display>(err: E) -> String {
     err.to_string()
+}
+
+fn snapshot_settings(state: &AppState) -> AppSettings {
+    state
+        .settings
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -57,6 +68,8 @@ fn set_boot_order(
     state: State<AppState>,
     ids: Vec<String>,
 ) -> Result<BootState, String> {
+    let cur_settings = snapshot_settings(&state);
+    settings::maybe_auto_backup(&app, &cur_settings, state.backend.as_ref(), "order");
     state.backend.set_boot_order(&ids).map_err(map_err)?;
     let updated = state.backend.read_state().map_err(map_err)?;
     tray::refresh_tray(&app, &updated);
@@ -83,6 +96,8 @@ fn delete_entry(
     id: String,
     force: bool,
 ) -> Result<BootState, String> {
+    let cur_settings = snapshot_settings(&state);
+    settings::maybe_auto_backup(&app, &cur_settings, state.backend.as_ref(), "delete");
     state.backend.delete_entry(&id, force).map_err(map_err)?;
     let updated = state.backend.read_state().map_err(map_err)?;
     tray::refresh_tray(&app, &updated);
@@ -152,6 +167,10 @@ fn restore_backup_payload(
     payload: BackupPayload,
     dry_run: bool,
 ) -> Result<RestoreResult, String> {
+    if !dry_run {
+        let cur_settings = snapshot_settings(&state);
+        settings::maybe_auto_backup(&app, &cur_settings, state.backend.as_ref(), "restore");
+    }
     let res = state
         .backend
         .restore_backup(&payload, dry_run)
@@ -168,6 +187,81 @@ fn generate_sudoers_rule(user: Option<String>) -> Result<String, String> {
         .or_else(|| std::env::var("USER").ok())
         .unwrap_or_else(|| "andy".to_string());
     generate_sudoers(&u).map_err(map_err)
+}
+
+#[tauri::command]
+fn get_settings(app: AppHandle<Wry>, state: State<AppState>) -> AppSettings {
+    let loaded = settings::load_settings(&app);
+    if let Ok(mut guard) = state.settings.write() {
+        *guard = loaded.clone();
+    }
+    loaded
+}
+
+#[tauri::command]
+fn save_settings(
+    app: AppHandle<Wry>,
+    state: State<AppState>,
+    mut new_settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let prev = snapshot_settings(&state);
+    if prev.launch_at_startup != new_settings.launch_at_startup
+        || (new_settings.launch_at_startup && prev.start_minimized != new_settings.start_minimized)
+    {
+        settings::apply_autostart(new_settings.launch_at_startup, new_settings.start_minimized)?;
+        new_settings.launch_at_startup = settings::query_autostart();
+    }
+    settings::persist_settings(&app, &new_settings)?;
+    if let Ok(mut guard) = state.settings.write() {
+        *guard = new_settings.clone();
+    }
+    Ok(new_settings)
+}
+
+#[tauri::command]
+fn reset_settings(app: AppHandle<Wry>, state: State<AppState>) -> Result<AppSettings, String> {
+    let prev = snapshot_settings(&state);
+    if prev.launch_at_startup {
+        let _ = settings::apply_autostart(false, false);
+    }
+    let defaults = AppSettings::default();
+    settings::persist_settings(&app, &defaults)?;
+    if let Ok(mut guard) = state.settings.write() {
+        *guard = defaults.clone();
+    }
+    Ok(defaults)
+}
+
+#[tauri::command]
+fn get_app_info(app: AppHandle<Wry>) -> AppInfo {
+    settings::get_app_info(&app)
+}
+
+#[tauri::command]
+fn list_auto_backups(app: AppHandle<Wry>, state: State<AppState>) -> Vec<AutoBackupItem> {
+    let cur = snapshot_settings(&state);
+    settings::list_backups(&app, &cur)
+}
+
+#[tauri::command]
+fn run_quick_backup(
+    app: AppHandle<Wry>,
+    state: State<AppState>,
+) -> Result<QuickBackupResult, String> {
+    let cur = snapshot_settings(&state);
+    settings::run_quick_backup(&app, &cur, state.backend.as_ref())
+}
+
+#[tauri::command]
+fn open_backup_folder(app: AppHandle<Wry>, state: State<AppState>) -> Result<(), String> {
+    let cur = snapshot_settings(&state);
+    let dir = settings::effective_backup_dir(&app, &cur);
+    settings::open_path_in_file_manager(&dir)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    settings::open_external_url(&url)
 }
 
 #[tauri::command]
@@ -222,15 +316,34 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(AppState { backend })
+        .manage(AppState {
+            backend,
+            settings: RwLock::new(AppSettings::default()),
+        })
         .setup(move |app| {
+            let loaded = settings::load_settings(app.handle());
+            let launched_minimized = std::env::args().any(|a| a == "--minimized");
+            if let Some(st) = app.try_state::<AppState>() {
+                if let Ok(mut guard) = st.settings.write() {
+                    *guard = loaded.clone();
+                }
+            }
             tray::setup_tray(app.handle(), backend_for_setup)?;
+            if launched_minimized && loaded.start_minimized {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
-                // Keep tray icon alive when user closes the window
-                if window.app_handle().tray_by_id(tray::TRAY_ID).is_some() {
+                let close_to_tray = window
+                    .app_handle()
+                    .try_state::<AppState>()
+                    .map(|st| snapshot_settings(&st).close_to_tray)
+                    .unwrap_or(true);
+                if close_to_tray && window.app_handle().tray_by_id(tray::TRAY_ID).is_some() {
                     let _ = window.hide();
                     api.prevent_close();
                 }
@@ -254,6 +367,14 @@ pub fn run() {
             diff_backup_payload,
             restore_backup_payload,
             generate_sudoers_rule,
+            get_settings,
+            save_settings,
+            reset_settings,
+            get_app_info,
+            list_auto_backups,
+            run_quick_backup,
+            open_backup_folder,
+            open_external_url,
             relaunch_elevated,
         ])
         .run(tauri::generate_context!())

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -9,21 +9,29 @@ import {
   Terminal,
   X,
 } from "lucide-react";
-import { save } from "@tauri-apps/plugin-dialog";
+import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, isTauriRuntime } from "./api";
 import { BackupView } from "./components/BackupView";
 import { BootOrderView } from "./components/BootOrderView";
 import { ConfirmModal } from "./components/ConfirmModal";
 import { QuickSwitchView } from "./components/QuickSwitchView";
+import { SettingsView } from "./components/SettingsView";
 import { Sidebar } from "./components/Sidebar";
 import { SystemToolsView } from "./components/SystemToolsView";
-import type {
-  BackupPayload,
-  BootEntry,
-  DiagnosticReport,
-  NavTab,
-  RtcMode,
+import { getDictionary } from "./i18n";
+import {
+  DEFAULT_SETTINGS,
+  type AppInfo,
+  type AppSettings,
+  type AutoBackupItem,
+  type BackupPayload,
+  type BootEntry,
+  type DiagnosticReport,
+  type NavTab,
+  type RtcMode,
+  type UpdateCheckResult,
 } from "./types";
+import { checkForUpdates } from "./updates";
 
 type ModalAction =
   | { kind: "reboot_to"; entry: BootEntry }
@@ -41,6 +49,15 @@ function isElevationError(message: string): boolean {
   );
 }
 
+function resolveTheme(mode: AppSettings["theme_mode"]): "dark" | "light" {
+  if (mode === "light") return "light";
+  if (mode === "dark") return "dark";
+  if (typeof window !== "undefined" && window.matchMedia) {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return "dark";
+}
+
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>("quick");
   const [report, setReport] = useState<DiagnosticReport | null>(null);
@@ -48,14 +65,59 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [relaunching, setRelaunching] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [settingsLoaded, setSettingsLoaded] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [backups, setBackups] = useState<AutoBackupItem[]>([]);
+  const [backingUp, setBackingUp] = useState(false);
+
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const autoCheckedRef = useRef(false);
+
   const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
   const [modal, setModal] = useState<ModalAction | null>(null);
+
+  const t = useMemo(() => getDictionary(settings.language), [settings.language]);
+
+  // Apply theme mode, accent palette, and document language live
+  useEffect(() => {
+    const apply = () => {
+      const resolved = resolveTheme(settings.theme_mode);
+      document.documentElement.dataset.theme = resolved;
+      document.documentElement.dataset.accent = settings.accent_color;
+      document.documentElement.lang = settings.language;
+      document.title =
+        settings.language === "en-US"
+          ? "BootPilot — UEFI Dual-Boot Manager"
+          : "BootPilot — 主板 UEFI 双系统管理";
+    };
+    apply();
+
+    if (settings.theme_mode === "system" && window.matchMedia) {
+      const mq = window.matchMedia("(prefers-color-scheme: light)");
+      mq.addEventListener("change", apply);
+      return () => mq.removeEventListener("change", apply);
+    }
+  }, [settings.theme_mode, settings.accent_color, settings.language]);
 
   const showToast = useCallback((kind: "ok" | "err", text: string) => {
     setToast({ kind, text });
     setTimeout(() => {
       setToast((prev) => (prev?.text === text ? null : prev));
     }, 4500);
+  }, []);
+
+  const refreshBackups = useCallback(async () => {
+    try {
+      const list = await api.listAutoBackups();
+      setBackups(list);
+    } catch {
+      // ignore backup list errors
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -67,7 +129,6 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       setLoadError(msg);
-      // Only show toast if we already had a loaded screen; on initial load the dedicated card handles it cleanly
       setReport((prev) => {
         if (prev) {
           showToast("err", msg);
@@ -79,15 +140,150 @@ export default function App() {
     }
   }, [showToast]);
 
+  // Initial load: settings, app info, diagnostics, recent backups
   useEffect(() => {
+    void (async () => {
+      try {
+        const [loadedSettings, info] = await Promise.all([api.getSettings(), api.getAppInfo()]);
+        setSettings({ ...DEFAULT_SETTINGS, ...loadedSettings });
+        setAppInfo(info);
+      } catch {
+        // fall back to defaults
+      } finally {
+        setSettingsLoaded(true);
+      }
+      void refreshBackups();
+    })();
     void refresh();
-  }, [refresh]);
+  }, [refresh, refreshBackups]);
+
+  const performUpdateCheck = useCallback(
+    async (silent = false) => {
+      setCheckingUpdate(true);
+      setUpdateError(null);
+      try {
+        const version = appInfo?.version ?? "0.1.2";
+        const os = appInfo?.os ?? report?.state.host_os ?? "linux";
+        const res = await checkForUpdates(version, settings.update_channel, os);
+        setUpdateInfo(res);
+        if (!silent) {
+          if (res.has_update) {
+            showToast("ok", `${t.updateAvailable}: v${res.latest_version}`);
+          } else {
+            showToast("ok", `${t.updateUpToDate} (v${res.current_version})`);
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setUpdateError(msg);
+        if (!silent) {
+          showToast("err", msg);
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [appInfo, report?.state.host_os, settings.update_channel, showToast, t]
+  );
+
+  // Silent auto-check on launch when enabled
+  useEffect(() => {
+    if (!settingsLoaded || !appInfo || autoCheckedRef.current) return;
+    autoCheckedRef.current = true;
+    if (settings.auto_check_updates) {
+      void performUpdateCheck(true);
+    }
+  }, [settingsLoaded, appInfo, settings.auto_check_updates, performUpdateCheck]);
+
+  const handleUpdateSettings = async (patch: Partial<AppSettings>) => {
+    const prev = settings;
+    const optimistic: AppSettings = { ...settings, ...patch };
+    setSettings(optimistic);
+    setSavingSettings(true);
+    try {
+      const saved = await api.saveSettings(optimistic);
+      setSettings({ ...DEFAULT_SETTINGS, ...saved });
+      if ("launch_at_startup" in patch) {
+        showToast("ok", saved.launch_at_startup ? t.toastAutostartEnabled : t.toastAutostartDisabled);
+      }
+      if ("backup_dir" in patch) {
+        void refreshBackups();
+      }
+    } catch (err) {
+      setSettings(prev);
+      showToast("err", err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handleResetSettings = async () => {
+    setSavingSettings(true);
+    try {
+      const defaults = await api.resetSettings();
+      setSettings({ ...DEFAULT_SETTINGS, ...defaults });
+      void refreshBackups();
+      showToast("ok", t.resetAllConfirm);
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  const handlePickBackupDir = async () => {
+    if (!isTauriRuntime()) {
+      showToast("ok", t.mockNotice);
+      return;
+    }
+    try {
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        defaultPath: settings.backup_dir || appInfo?.default_backup_dir,
+      });
+      if (typeof picked === "string" && picked.trim().length > 0) {
+        await handleUpdateSettings({ backup_dir: picked });
+        showToast("ok", t.toastSettingsSaved);
+      }
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleOpenBackupDir = async () => {
+    try {
+      await api.openBackupFolder();
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRunQuickBackup = async () => {
+    setBackingUp(true);
+    try {
+      const res = await api.runQuickBackup();
+      await refreshBackups();
+      showToast("ok", t.toastQuickBackupDone(res.entries_count, res.path));
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : String(err));
+    } finally {
+      setBackingUp(false);
+    }
+  };
+
+  const handleOpenUrl = async (url: string) => {
+    try {
+      await api.openExternalUrl(url);
+    } catch (err) {
+      showToast("err", err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const handleRelaunchElevated = async () => {
     setRelaunching(true);
     try {
       await api.relaunchElevated();
-      // In browser preview fallback this resolves and clears mock error; on Windows it exits the old process
       await refresh();
     } catch (err) {
       showToast("err", err instanceof Error ? err.message : String(err));
@@ -101,6 +297,7 @@ export default function App() {
     try {
       await fn();
       await refresh();
+      void refreshBackups();
       if (successText) showToast("ok", successText);
     } catch (err) {
       showToast("err", err instanceof Error ? err.message : String(err));
@@ -108,6 +305,15 @@ export default function App() {
       setBusy(false);
     }
   };
+
+  const executeRebootTo = (entry: BootEntry) =>
+    void runAction(
+      () => api.setBootNext(entry.id, true).then(() => undefined),
+      t.toastRebootTo(entry.id, entry.label)
+    );
+
+  const executeRebootFirmware = () =>
+    void runAction(() => api.rebootToFirmware(), t.toastRebootBios);
 
   const handleConfirmModal = async () => {
     if (!modal) return;
@@ -117,17 +323,14 @@ export default function App() {
     if (currentModal.kind === "reboot_to") {
       await runAction(
         () => api.setBootNext(currentModal.entry.id, true).then(() => undefined),
-        `已写入 BootNext=Boot${currentModal.entry.id} (${currentModal.entry.label}) 并触发重启`
+        t.toastRebootTo(currentModal.entry.id, currentModal.entry.label)
       );
     } else if (currentModal.kind === "reboot_firmware") {
-      await runAction(
-        () => api.rebootToFirmware(),
-        "正在重启进入主板 UEFI / BIOS 设置"
-      );
+      await runAction(() => api.rebootToFirmware(), t.toastRebootBios);
     } else if (currentModal.kind === "delete") {
       await runAction(
         () => api.deleteEntry(currentModal.entry.id, false).then(() => undefined),
-        `已删除启动项 Boot${currentModal.entry.id}`
+        t.toastDeleted(currentModal.entry.id)
       );
     }
   };
@@ -145,7 +348,7 @@ export default function App() {
           return null;
         }
         const payload = await api.saveBackupFile(selectedPath);
-        showToast("ok", `已导出 ${payload.entries.length} 个 UEFI 启动项至 ${selectedPath}`);
+        showToast("ok", t.toastExportedTo(payload.entries.length, selectedPath));
         return payload;
       }
 
@@ -158,7 +361,7 @@ export default function App() {
       a.download = defaultName;
       a.click();
       URL.revokeObjectURL(url);
-      showToast("ok", `已导出 ${payload.entries.length} 个 UEFI 启动项`);
+      showToast("ok", t.toastExported(payload.entries.length));
       return payload;
     } catch (err) {
       showToast("err", err instanceof Error ? err.message : String(err));
@@ -171,37 +374,49 @@ export default function App() {
   const elevationBlocked = loadError !== null && isElevationError(loadError);
 
   return (
-    <div className="bp-canvas flex h-screen overflow-hidden text-slate-100">
+    <div className="bp-canvas flex h-screen overflow-hidden">
       <Sidebar
+        t={t}
+        version={appInfo?.version ?? "0.1.2"}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
         report={report}
         loadError={loadError}
         loading={loading}
+        hasUpdate={Boolean(updateInfo?.has_update)}
         onRefresh={() => void refresh()}
       />
 
       <main className="relative flex-1 overflow-y-auto px-6 py-7 lg:px-10 lg:py-8">
         {/* Floating Toast */}
         {toast && (
-          <div className="fixed right-6 top-5 z-40 max-w-md bp-animate-in">
+          <div className="bp-animate-in fixed right-6 top-5 z-40 max-w-md">
             <div
-              className={`flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm shadow-2xl backdrop-blur-xl ${
+              className="flex items-start gap-2.5 rounded-2xl border px-4 py-3 text-sm shadow-2xl backdrop-blur-xl"
+              style={
                 toast.kind === "ok"
-                  ? "border-emerald-400/30 bg-[#0b1918]/95 text-emerald-100"
-                  : "border-rose-400/30 bg-[#1c0c14]/95 text-rose-100"
-              }`}
+                  ? {
+                      backgroundColor: "var(--bp-toast-ok-bg)",
+                      color: "var(--bp-toast-ok-text)",
+                      borderColor: "var(--bp-emerald-border)",
+                    }
+                  : {
+                      backgroundColor: "var(--bp-toast-err-bg)",
+                      color: "var(--bp-toast-err-text)",
+                      borderColor: "var(--bp-rose-border)",
+                    }
+              }
             >
               {toast.kind === "ok" ? (
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
               ) : (
-                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-500" />
               )}
               <span className="flex-1 leading-snug">{toast.text}</span>
               <button
                 type="button"
                 onClick={() => setToast(null)}
-                className="rounded-md p-0.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
+                className="rounded-md p-0.5 opacity-70 transition hover:opacity-100"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -209,27 +424,46 @@ export default function App() {
           </div>
         )}
 
-        {!report ? (
+        {/* Settings Tab is always accessible even if UEFI read failed */}
+        {activeTab === "settings" ? (
+          <div className="mx-auto max-w-5xl pb-8">
+            <SettingsView
+              t={t}
+              settings={settings}
+              appInfo={appInfo}
+              hostOs={report?.state.host_os ?? appInfo?.os ?? "unknown"}
+              backups={backups}
+              updateInfo={updateInfo}
+              updateError={updateError}
+              checkingUpdate={checkingUpdate}
+              saving={savingSettings}
+              backingUp={backingUp}
+              onUpdateSettings={(patch) => void handleUpdateSettings(patch)}
+              onResetSettings={() => void handleResetSettings()}
+              onPickBackupDir={() => void handlePickBackupDir()}
+              onOpenBackupDir={() => void handleOpenBackupDir()}
+              onRunQuickBackup={() => void handleRunQuickBackup()}
+              onCheckUpdate={() => void performUpdateCheck(false)}
+              onOpenUrl={(url) => void handleOpenUrl(url)}
+            />
+          </div>
+        ) : !report ? (
           loading && !loadError ? (
             /* Polished Loading State */
             <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center">
               <div className="bp-card flex w-full flex-col items-center rounded-3xl p-10 text-center">
-                <div className="relative flex h-14 w-14 items-center justify-center rounded-2xl bg-sky-500/15 text-sky-300 ring-1 ring-sky-400/30">
+                <div className="bp-accent-pill relative flex h-14 w-14 items-center justify-center rounded-2xl">
                   <Cpu className="h-7 w-7 animate-pulse" />
                 </div>
-                <h2 className="mt-5 text-base font-semibold text-white">
-                  正在读取主板 UEFI NVRAM 状态
-                </h2>
-                <p className="mt-1.5 text-xs text-slate-400">
-                  正在扫描 BootOrder、ESP 分区与系统配置...
-                </p>
-                <div className="mt-6 h-1.5 w-48 overflow-hidden rounded-full bg-white/[0.06]">
-                  <div className="h-full w-1/2 animate-pulse rounded-full bg-gradient-to-r from-sky-400 to-blue-500" />
+                <h2 className="bp-text mt-5 text-base font-semibold">{t.loadingTitle}</h2>
+                <p className="bp-text-muted mt-1.5 text-xs">{t.loadingSub}</p>
+                <div className="bp-inset mt-6 h-1.5 w-48 overflow-hidden rounded-full">
+                  <div className="bp-accent-btn h-full w-1/2 animate-pulse rounded-full" />
                 </div>
               </div>
             </div>
           ) : (
-            /* Dedicated Elevation / Diagnostic Recovery Screen (Never stuck on loading!) */
+            /* Dedicated Elevation / Diagnostic Recovery Screen */
             <div className="mx-auto flex h-full max-w-xl flex-col items-center justify-center">
               <div className="bp-card bp-animate-in relative w-full overflow-hidden rounded-3xl p-8">
                 <div
@@ -239,63 +473,50 @@ export default function App() {
                       : "from-rose-500 via-pink-500 to-transparent"
                   }`}
                 />
-                <div
-                  className={`pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full blur-3xl ${
-                    elevationBlocked ? "bg-amber-500/15" : "bg-rose-500/15"
-                  }`}
-                />
 
                 <div className="relative flex items-start gap-4">
                   <div
-                    className={`flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl ring-1 ${
-                      elevationBlocked
-                        ? "bg-amber-500/15 text-amber-300 ring-amber-400/30"
-                        : "bg-rose-500/15 text-rose-300 ring-rose-400/30"
+                    className={`flex h-13 w-13 shrink-0 items-center justify-center rounded-2xl ${
+                      elevationBlocked ? "bp-badge-amber" : "bp-badge-rose"
                     }`}
                   >
                     <ShieldAlert className="h-6 w-6" />
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="inline-flex items-center gap-1.5 rounded-full bg-white/[0.05] px-2.5 py-0.5 text-[11px] font-medium text-slate-300 ring-1 ring-white/10">
-                      {elevationBlocked ? "需要系统授权" : "UEFI 读取失败"}
+                    <div className="bp-chip inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium">
+                      {elevationBlocked ? t.needAuthBadge : t.readFailedBadge}
                     </div>
-                    <h2 className="mt-2 text-lg font-bold tracking-tight text-white">
-                      {elevationBlocked
-                        ? "需要管理员权限访问主板 UEFI NVRAM"
-                        : "无法读取主板 UEFI 启动信息"}
+                    <h2 className="bp-text mt-2 text-lg font-bold tracking-tight">
+                      {elevationBlocked ? t.needAuthTitle : t.readFailedTitle}
                     </h2>
-                    <p className="mt-2 text-sm leading-relaxed text-slate-300">
-                      {elevationBlocked
-                        ? "Windows 系统要求拥有管理员权限（SeSystemEnvironmentPrivilege）才能读取或修改主板固件启动项。请点击下方按钮通过 UAC 授权重新启动 BootPilot。"
-                        : "未能从主板固件读取启动项。请确认本机以 UEFI 模式启动，Linux 环境下需已安装 efibootmgr。"}
+                    <p className="bp-text-secondary mt-2 text-sm leading-relaxed">
+                      {elevationBlocked ? t.needAuthDesc : t.readFailedDesc}
                     </p>
                   </div>
                 </div>
 
-                {/* Raw error detail */}
                 {loadError && (
                   <div className="bp-inset mt-5 rounded-xl p-3.5">
-                    <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-400">
-                      <Terminal className="h-3.5 w-3.5 text-slate-500" />
-                      <span>底层返回详情</span>
+                    <div className="bp-text-muted flex items-center gap-1.5 text-[11px] font-medium">
+                      <Terminal className="h-3.5 w-3.5" />
+                      <span>{t.backendDetail}</span>
                     </div>
-                    <div className="mt-1.5 break-words font-mono text-xs leading-relaxed text-rose-300/90">
+                    <div className="mt-1.5 break-words font-mono text-xs leading-relaxed text-rose-500">
                       {loadError}
                     </div>
                   </div>
                 )}
 
-                {/* Action buttons */}
                 <div className="mt-6 flex flex-wrap items-center gap-3">
                   {elevationBlocked && (
                     <button
                       type="button"
                       disabled={relaunching}
                       onClick={() => void handleRelaunchElevated()}
-                      className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-sky-500 to-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-sky-500/25 transition hover:from-sky-400 hover:to-blue-500 disabled:opacity-50"
+                      className="bp-accent-btn inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold disabled:opacity-50"
                     >
                       <ShieldCheck className="h-4 w-4" />
-                      <span>{relaunching ? "正在请求管理员权限..." : "以管理员身份重新启动"}</span>
+                      <span>{relaunching ? t.relaunchingAdmin : t.relaunchAdmin}</span>
                     </button>
                   )}
 
@@ -304,24 +525,22 @@ export default function App() {
                     disabled={loading}
                     onClick={() => void refresh()}
                     className={`inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition disabled:opacity-50 ${
-                      elevationBlocked
-                        ? "border border-white/10 bg-white/[0.04] text-slate-200 hover:bg-white/[0.09]"
-                        : "flex-1 bg-gradient-to-r from-sky-500 to-blue-600 font-semibold text-white shadow-lg shadow-sky-500/25 hover:from-sky-400 hover:to-blue-500"
+                      elevationBlocked ? "bp-btn-ghost" : "bp-accent-btn flex-1 font-semibold"
                     }`}
                   >
                     <RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
-                    <span>{loading ? "重试中..." : "重新读取"}</span>
+                    <span>{loading ? t.retrying : t.retryRead}</span>
                   </button>
                 </div>
 
                 {elevationBlocked && (
-                  <div className="mt-5 border-t border-white/[0.06] pt-4 text-xs leading-relaxed text-slate-400">
-                    <span className="font-medium text-slate-300">免 UAC 提示：</span>
-                    新版安装包已默认声明管理员启动；若希望登录 Windows 时自动静默驻留托盘，可以管理员身份运行{" "}
-                    <code className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[11px] text-sky-300">
+                  <div className="bp-text-muted mt-5 border-t border-[var(--bp-border)] pt-4 text-xs leading-relaxed">
+                    <span className="bp-text font-medium">{t.uacTipLabel}</span>
+                    {t.uacTipPrefix}
+                    <code className="bp-chip bp-accent-text rounded px-1.5 py-0.5 font-mono text-[11px]">
                       register-elevated-task.ps1
                     </code>
-                    。
+                    .
                   </div>
                 )}
               </div>
@@ -331,19 +550,24 @@ export default function App() {
           <div className="mx-auto max-w-5xl pb-8">
             {activeTab === "quick" && (
               <QuickSwitchView
+                t={t}
                 state={report.state}
                 busy={busy}
-                onRequestRebootTo={(entry) => setModal({ kind: "reboot_to", entry })}
+                onRequestRebootTo={(entry) =>
+                  settings.confirm_before_reboot
+                    ? setModal({ kind: "reboot_to", entry })
+                    : executeRebootTo(entry)
+                }
                 onSetBootNextOnly={(entry) =>
                   void runAction(
                     () => api.setBootNext(entry.id, false).then(() => undefined),
-                    `已将下次启动设为 Boot${entry.id} (${entry.label})`
+                    t.toastSetNext(entry.id, entry.label)
                   )
                 }
                 onClearBootNext={() =>
                   void runAction(
                     () => api.clearBootNext().then(() => undefined),
-                    "已清除 BootNext 预约"
+                    t.toastClearedNext
                   )
                 }
                 onSetDefault={(entry) => {
@@ -353,34 +577,39 @@ export default function App() {
                   ];
                   void runAction(
                     () => api.setBootOrder(nextOrder).then(() => undefined),
-                    `已将默认启动系统设为 ${entry.label}`
+                    t.toastSetDefault(entry.label)
                   );
                 }}
-                onRequestRebootFirmware={() => setModal({ kind: "reboot_firmware" })}
+                onRequestRebootFirmware={() =>
+                  settings.confirm_before_reboot
+                    ? setModal({ kind: "reboot_firmware" })
+                    : executeRebootFirmware()
+                }
               />
             )}
 
             {activeTab === "order" && (
               <BootOrderView
+                t={t}
                 state={report.state}
                 busy={busy}
                 onSaveOrder={(ids) =>
                   void runAction(
                     () => api.setBootOrder(ids).then(() => undefined),
-                    "已更新主板 BootOrder"
+                    t.toastSavedOrder
                   )
                 }
                 onToggleActive={(entry) =>
                   void runAction(
                     () => api.setEntryActive(entry.id, !entry.active).then(() => undefined),
-                    `${entry.active ? "已禁用" : "已启用"} Boot${entry.id}`
+                    t.toastToggledEntry(entry.active, entry.id)
                   )
                 }
                 onRequestDelete={(entry) => setModal({ kind: "delete", entry })}
                 onSaveTimeout={(seconds) =>
                   void runAction(
                     () => api.setTimeoutSeconds(seconds).then(() => undefined),
-                    `已将 UEFI 超时时间设为 ${seconds} 秒`
+                    t.toastSavedTimeout(seconds)
                   )
                 }
               />
@@ -388,24 +617,25 @@ export default function App() {
 
             {activeTab === "tools" && (
               <SystemToolsView
+                t={t}
                 report={report}
                 busy={busy}
                 onSetGrubMode={(pure) =>
                   void runAction(
                     () => api.setGrubMode(pure).then(() => undefined),
-                    pure ? "已开启 Ubuntu GRUB 纯净直进模式" : "已恢复 GRUB 双系统菜单"
+                    t.toastGrubChanged(pure)
                   )
                 }
                 onSetRtcMode={(mode: RtcMode) =>
                   void runAction(
                     () => api.setRtcMode(mode).then(() => undefined),
-                    `已将硬件时钟设置为 ${mode}`
+                    t.toastRtcChanged(mode)
                   )
                 }
                 onSetFastStartup={(enabled) =>
                   void runAction(
                     () => api.setFastStartup(enabled).then(() => undefined),
-                    enabled ? "已开启 Windows 快速启动" : "已关闭 Windows 快速启动"
+                    t.toastFastStartupChanged(enabled)
                   )
                 }
               />
@@ -413,6 +643,7 @@ export default function App() {
 
             {activeTab === "backup" && (
               <BackupView
+                t={t}
                 busy={busy}
                 onExport={handleExportBackup}
                 onDiff={(payload) => api.diffBackup(payload)}
@@ -427,25 +658,27 @@ export default function App() {
         open={modal !== null}
         busy={busy}
         danger={modal?.kind === "delete"}
+        cancelLabel={t.btnCancel}
+        busyLabel={t.btnExecuting}
         title={
           modal?.kind === "reboot_to"
-            ? `确认重启并进入 ${modal.entry.label}？`
+            ? t.modalRebootToTitle(modal.entry.label)
             : modal?.kind === "reboot_firmware"
-              ? "确认重启进入主板 BIOS / UEFI 设置？"
+              ? t.modalBiosTitle
               : modal?.kind === "delete"
-                ? `确认从主板删除 Boot${modal.entry.id}？`
+                ? t.modalDeleteTitle(modal.entry.id)
                 : ""
         }
         description={
           modal?.kind === "reboot_to"
-            ? `系统将把主板 BootNext 写入 Boot${modal.entry.id} (${modal.entry.label}) 并立即重启电脑；本次生效后下次正常重启仍会恢复默认启动系统。`
+            ? t.modalRebootToDesc(modal.entry.id, modal.entry.label)
             : modal?.kind === "reboot_firmware"
-              ? "电脑将立即重启并直接进入主板 UEFI BIOS 设置界面。"
+              ? t.modalBiosDesc
               : modal?.kind === "delete"
-                ? `将从主板 NVRAM 中永久删除启动项 Boot${modal.entry.id} (${modal.entry.label})，硬盘上的系统文件不会被删除，建议提前导出备份。`
+                ? t.modalDeleteDesc(modal.entry.id, modal.entry.label)
                 : ""
         }
-        confirmLabel={modal?.kind === "delete" ? "确认删除" : "确认立即重启"}
+        confirmLabel={modal?.kind === "delete" ? t.modalConfirmDelete : t.modalConfirmReboot}
         onCancel={() => setModal(null)}
         onConfirm={() => void handleConfirmModal()}
       />

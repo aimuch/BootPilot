@@ -20,11 +20,8 @@ export function BootPilotLogo({ className = "h-6 w-6" }: { className?: string })
         strokeWidth="1.8"
         strokeOpacity="0.9"
       />
-      <path
-        d="M11 20.5L16 10.5L21 20.5L16 17.8L11 20.5Z"
-        fill="currentColor"
-      />
-      <circle cx="16" cy="7.5" r="1.2" fill="currentColor" fillOpacity="0.8" />
+      <path d="M11 20.5L16 10.5L21 20.5L16 17.8L11 20.5Z" fill="currentColor" />
+      <circle cx="16" cy="7.5" r="1.2" fill="currentColor" fillOpacity="0.85" />
     </svg>
   );
 }
@@ -86,51 +83,38 @@ export function osTheme(kind: OsKind) {
     case "windows":
       return {
         label: "Windows",
-        iconWrap:
-          "bg-gradient-to-br from-sky-400/25 via-blue-500/20 to-indigo-500/15 text-sky-300 ring-1 ring-sky-400/30 shadow-lg shadow-sky-500/10",
-        cardGlow:
-          "from-sky-500/[0.11] via-[#0d1425]/90 to-[#0b101d]/95 border-sky-400/20 hover:border-sky-400/35",
+        iconWrap: "bp-os-icon-windows",
+        cardClass: "bp-os-card-windows",
         topStripe: "from-sky-400/80 via-blue-500/60 to-transparent",
         primaryBtn:
           "bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 shadow-lg shadow-sky-500/25 text-white",
-        badgeText: "text-sky-300",
       };
     case "ubuntu":
       return {
         label: "Ubuntu",
-        iconWrap:
-          "bg-gradient-to-br from-orange-400/25 via-amber-500/20 to-rose-500/15 text-orange-300 ring-1 ring-orange-400/30 shadow-lg shadow-orange-500/10",
-        cardGlow:
-          "from-orange-500/[0.11] via-[#121322]/90 to-[#0b101d]/95 border-orange-400/20 hover:border-orange-400/35",
+        iconWrap: "bp-os-icon-ubuntu",
+        cardClass: "bp-os-card-ubuntu",
         topStripe: "from-orange-400/80 via-amber-500/60 to-transparent",
         primaryBtn:
           "bg-gradient-to-r from-orange-500 to-amber-600 hover:from-orange-400 hover:to-amber-500 shadow-lg shadow-orange-500/25 text-white",
-        badgeText: "text-orange-300",
       };
     case "linux":
     case "refind":
       return {
         label: kind === "refind" ? "rEFInd" : "Linux",
-        iconWrap:
-          "bg-gradient-to-br from-emerald-400/25 via-teal-500/20 to-cyan-500/15 text-emerald-300 ring-1 ring-emerald-400/30 shadow-lg shadow-emerald-500/10",
-        cardGlow:
-          "from-emerald-500/[0.10] via-[#0c1522]/90 to-[#0b101d]/95 border-emerald-400/20 hover:border-emerald-400/35",
+        iconWrap: "bp-os-icon-linux",
+        cardClass: "bp-os-card-linux",
         topStripe: "from-emerald-400/80 via-teal-500/60 to-transparent",
         primaryBtn:
           "bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 shadow-lg shadow-emerald-500/25 text-white",
-        badgeText: "text-emerald-300",
       };
     default:
       return {
         label: "UEFI",
-        iconWrap:
-          "bg-slate-800/80 text-slate-300 ring-1 ring-white/10",
-        cardGlow:
-          "from-slate-500/[0.06] via-[#0d1322]/90 to-[#0b101d]/95 border-white/10 hover:border-white/20",
+        iconWrap: "bp-os-icon-other",
+        cardClass: "bp-os-card-other",
         topStripe: "from-slate-400/50 to-transparent",
-        primaryBtn:
-          "bg-slate-700 hover:bg-slate-600 text-white",
-        badgeText: "text-slate-300",
+        primaryBtn: "bp-accent-btn",
       };
   }
 }

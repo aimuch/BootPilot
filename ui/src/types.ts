@@ -113,4 +113,70 @@ export interface RestoreResult {
   warnings: string[];
 }
 
-export type NavTab = "quick" | "order" | "tools" | "backup";
+export type ThemeMode = "dark" | "light" | "system";
+export type AccentColor = "sky" | "indigo" | "emerald" | "orange" | "violet" | "rose";
+export type AppLanguage = "zh-CN" | "en-US";
+export type UpdateChannel = "stable" | "prerelease";
+
+export interface AppSettings {
+  theme_mode: ThemeMode;
+  accent_color: AccentColor;
+  language: AppLanguage;
+  launch_at_startup: boolean;
+  start_minimized: boolean;
+  close_to_tray: boolean;
+  confirm_before_reboot: boolean;
+  auto_check_updates: boolean;
+  update_channel: UpdateChannel;
+  auto_backup_before_write: boolean;
+  backup_dir: string | null;
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  theme_mode: "dark",
+  accent_color: "sky",
+  language: "zh-CN",
+  launch_at_startup: false,
+  start_minimized: false,
+  close_to_tray: true,
+  confirm_before_reboot: true,
+  auto_check_updates: true,
+  update_channel: "stable",
+  auto_backup_before_write: true,
+  backup_dir: null,
+};
+
+export interface AppInfo {
+  version: string;
+  os: string;
+  arch: string;
+  default_backup_dir: string;
+  config_file_path: string;
+  repo_url: string;
+}
+
+export interface AutoBackupItem {
+  name: string;
+  path: string;
+  size_bytes: number;
+  modified_unix: number;
+}
+
+export interface QuickBackupResult {
+  path: string;
+  entries_count: number;
+}
+
+export interface UpdateCheckResult {
+  current_version: string;
+  latest_version: string;
+  has_update: boolean;
+  release_url: string;
+  download_url: string | null;
+  download_name: string | null;
+  published_at: string | null;
+  notes: string;
+  prerelease: boolean;
+}
+
+export type NavTab = "quick" | "order" | "tools" | "backup" | "settings";

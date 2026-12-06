@@ -206,9 +206,10 @@ dependencies = [
 
 [[package]]
 name = "bootpilot-app"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bootpilot-core",
+ "chrono",
  "serde",
  "serde_json",
  "tauri",
@@ -219,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "bootpilot-cli"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bootpilot-core",
  "clap",
@@ -229,7 +230,7 @@ dependencies = [
 
 [[package]]
 name = "bootpilot-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "base64 0.22.1",
  "chrono",

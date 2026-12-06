@@ -40,16 +40,30 @@ pub fn generate_sudoers(user: &str) -> Result<String> {
     ))
 }
 
-/// Resolve an EFI binary path like `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI` inside an ESP mountpoint,
-/// using case-insensitive segment matching (since FAT32 is case-insensitive).
-pub fn find_esp_binary_case_insensitive(mount_root: &Path, efi_path: &str) -> Option<PathBuf> {
+/// Result of inspecting an EFI binary inside a mounted ESP directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EspBinaryLookup {
+    Found(PathBuf),
+    NotFound,
+    PermissionDenied,
+}
+
+/// Inspect an EFI binary path like `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI` inside an ESP mountpoint,
+/// distinguishing missing files from restricted mount permissions (e.g. Ubuntu 24.04 `/boot/efi` with `umask=0077`).
+pub fn inspect_esp_binary_case_insensitive(mount_root: &Path, efi_path: &str) -> EspBinaryLookup {
     let trimmed = efi_path.trim().trim_start_matches(['\\', '/']);
     if trimmed.is_empty() {
-        return None;
+        return EspBinaryLookup::NotFound;
     }
     let mut cur = mount_root.to_path_buf();
     for seg in trimmed.split(['\\', '/']).filter(|s| !s.is_empty()) {
-        let entries = fs::read_dir(&cur).ok()?;
+        let entries = match fs::read_dir(&cur) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                return EspBinaryLookup::PermissionDenied;
+            }
+            Err(_) => return EspBinaryLookup::NotFound,
+        };
         let mut matched = None;
         for entry in entries.flatten() {
             if let Some(name) = entry.file_name().to_str() {
@@ -59,12 +73,26 @@ pub fn find_esp_binary_case_insensitive(mount_root: &Path, efi_path: &str) -> Op
                 }
             }
         }
-        cur = matched?;
+        match matched {
+            Some(next) => cur = next,
+            None => return EspBinaryLookup::NotFound,
+        }
     }
-    if cur.is_file() {
-        Some(cur)
-    } else {
-        None
+    match fs::metadata(&cur) {
+        Ok(meta) if meta.is_file() => EspBinaryLookup::Found(cur),
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            EspBinaryLookup::PermissionDenied
+        }
+        _ => EspBinaryLookup::NotFound,
+    }
+}
+
+/// Resolve an EFI binary path like `\EFI\MICROSOFT\BOOT\BOOTMGFW.EFI` inside an ESP mountpoint,
+/// using case-insensitive segment matching (since FAT32 is case-insensitive).
+pub fn find_esp_binary_case_insensitive(mount_root: &Path, efi_path: &str) -> Option<PathBuf> {
+    match inspect_esp_binary_case_insensitive(mount_root, efi_path) {
+        EspBinaryLookup::Found(path) => Some(path),
+        _ => None,
     }
 }
 
@@ -243,16 +271,28 @@ impl LinuxBackend {
 
         if let Some(mnt) = mounted_esps.get(&partuuid.to_ascii_lowercase()) {
             if let Some(efi_path) = entry.efi_path.as_deref() {
-                if let Some(found) = find_esp_binary_case_insensitive(mnt, efi_path) {
-                    entry.health = HealthStatus::Healthy;
-                    entry.health_detail = Some(format!("Verified at {}", found.display()));
-                } else {
-                    entry.health = HealthStatus::MissingEfiFile;
-                    entry.health_detail = Some(format!(
-                        "Partition mounted at {} but EFI binary {} not found",
-                        mnt.display(),
-                        efi_path
-                    ));
+                match inspect_esp_binary_case_insensitive(mnt, efi_path) {
+                    EspBinaryLookup::Found(found) => {
+                        entry.health = HealthStatus::Healthy;
+                        entry.health_detail = Some(format!("Verified at {}", found.display()));
+                    }
+                    EspBinaryLookup::PermissionDenied => {
+                        // Ubuntu 24.04 mounts /boot/efi with umask=0077 (root-only 0700).
+                        // Partition exists and is actively mounted; do not falsely flag as missing EFI.
+                        entry.health = HealthStatus::Healthy;
+                        entry.health_detail = Some(format!(
+                            "Mounted ESP at {} (root-only 0700 permissions; binary inspection skipped without root)",
+                            mnt.display()
+                        ));
+                    }
+                    EspBinaryLookup::NotFound => {
+                        entry.health = HealthStatus::MissingEfiFile;
+                        entry.health_detail = Some(format!(
+                            "Partition mounted at {} but EFI binary {} not found",
+                            mnt.display(),
+                            efi_path
+                        ));
+                    }
                 }
             } else {
                 entry.health = HealthStatus::Healthy;
@@ -725,6 +765,31 @@ mod tests {
 
         let found = find_esp_binary_case_insensitive(&tmp, "\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI");
         assert_eq!(found, Some(bin));
+        assert_eq!(
+            inspect_esp_binary_case_insensitive(&tmp, "\\EFI\\MISSING\\NONE.EFI"),
+            EspBinaryLookup::NotFound
+        );
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn distinguishes_restricted_esp_permissions_from_missing_efi() {
+        use std::os::unix::fs::PermissionsExt;
+
+        if LinuxBackend::is_root() {
+            return;
+        }
+        let tmp = std::env::temp_dir().join(format!("bootpilot-esp-perm-{}", std::process::id()));
+        let dir = tmp.join("EFI").join("ubuntu");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("shimx64.efi"), b"MZ").unwrap();
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let lookup = inspect_esp_binary_case_insensitive(&tmp, "\\EFI\\UBUNTU\\SHIMX64.EFI");
+        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = fs::remove_dir_all(&tmp);
+
+        assert_eq!(lookup, EspBinaryLookup::PermissionDenied);
     }
 }

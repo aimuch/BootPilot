@@ -1,19 +1,56 @@
 import { invoke } from "@tauri-apps/api/core";
-import type {
-  BackupDiff,
-  BackupPayload,
-  BootState,
-  DiagnosticReport,
-  FastStartupStatus,
-  GrubStatus,
-  RestoreResult,
-  RtcMode,
-  RtcStatus,
+import {
+  DEFAULT_SETTINGS,
+  type AppInfo,
+  type AppSettings,
+  type AutoBackupItem,
+  type BackupDiff,
+  type BackupPayload,
+  type BootState,
+  type DiagnosticReport,
+  type FastStartupStatus,
+  type GrubStatus,
+  type QuickBackupResult,
+  type RestoreResult,
+  type RtcMode,
+  type RtcStatus,
 } from "./types";
+
+const PREVIEW_SETTINGS_KEY = "bootpilot_preview_settings_v1";
 
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
+
+function loadPreviewSettings(): AppSettings {
+  try {
+    const raw = localStorage.getItem(PREVIEW_SETTINGS_KEY);
+    if (raw) {
+      return { ...DEFAULT_SETTINGS, ...(JSON.parse(raw) as Partial<AppSettings>) };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_SETTINGS };
+}
+
+function savePreviewSettings(s: AppSettings): AppSettings {
+  try {
+    localStorage.setItem(PREVIEW_SETTINGS_KEY, JSON.stringify(s));
+  } catch {
+    // ignore storage errors
+  }
+  return s;
+}
+
+let previewBackups: AutoBackupItem[] = [
+  {
+    name: "bootpilot-auto-order-20261206-041200.json",
+    path: "/Users/andy/.local/share/dev.bootpilot.desktop/backups/bootpilot-auto-order-20261206-041200.json",
+    size_bytes: 3428,
+    modified_unix: Math.floor(Date.now() / 1000) - 3600,
+  },
+];
 
 // Browser-only preview state when opened directly via `vite` without Tauri shell
 let browserMockReport: DiagnosticReport = {
@@ -35,7 +72,8 @@ let browserMockReport: DiagnosticReport = {
         partition_uuid: "1c7ee5e5-e0d2-4f42-81bb-4ce3fc22aaeb",
         partition_number: 1,
         efi_path: "\\EFI\\UBUNTU\\SHIMX64.EFI",
-        raw_device_path: "HD(1,GPT,1c7ee5e5-e0d2-4f42-81bb-4ce3fc22aaeb,0x800,0x100000)/File(\\EFI\\UBUNTU\\SHIMX64.EFI)",
+        raw_device_path:
+          "HD(1,GPT,1c7ee5e5-e0d2-4f42-81bb-4ce3fc22aaeb,0x800,0x100000)/File(\\EFI\\UBUNTU\\SHIMX64.EFI)",
         raw_load_option_b64: null,
         health: "healthy",
         health_detail: "Verified ESP (/dev/nvme4n1p1)",
@@ -48,7 +86,8 @@ let browserMockReport: DiagnosticReport = {
         partition_uuid: "e160335d-6994-4431-8561-48c7f9016b61",
         partition_number: 1,
         efi_path: "\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI",
-        raw_device_path: "HD(1,GPT,e160335d-6994-4431-8561-48c7f9016b61,0x800,0x32000)/File(\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI)",
+        raw_device_path:
+          "HD(1,GPT,e160335d-6994-4431-8561-48c7f9016b61,0x800,0x32000)/File(\\EFI\\MICROSOFT\\BOOT\\BOOTMGFW.EFI)",
         raw_load_option_b64: null,
         health: "healthy",
         health_detail: "Verified ESP (/dev/nvme1n1p1)",
@@ -122,7 +161,8 @@ let browserMockReport: DiagnosticReport = {
     passwordless_configured: true,
     current_user: "andy",
     detail: "Browser UI preview mode",
-    setup_hint: "andy ALL=(root) NOPASSWD: /usr/bin/efibootmgr, /usr/sbin/efibootmgr, /usr/bin/systemctl reboot, /usr/bin/systemctl reboot --firmware-setup, /usr/bin/timedatectl set-local-rtc 0, /usr/bin/timedatectl set-local-rtc 1, /usr/sbin/update-grub",
+    setup_hint:
+      "andy ALL=(root) NOPASSWD: /usr/bin/efibootmgr, /usr/sbin/efibootmgr, /usr/bin/systemctl reboot, /usr/bin/systemctl reboot --firmware-setup, /usr/bin/timedatectl set-local-rtc 0, /usr/bin/timedatectl set-local-rtc 1, /usr/sbin/update-grub",
   },
 };
 
@@ -137,7 +177,8 @@ async function call<T>(cmd: string, args: Record<string, unknown> = {}, fallback
 }
 
 export const api = {
-  getBootState: () => call<BootState>("get_boot_state", {}, () => structuredClone(browserMockReport.state)),
+  getBootState: () =>
+    call<BootState>("get_boot_state", {}, () => structuredClone(browserMockReport.state)),
   diagnose: () =>
     call<DiagnosticReport>("diagnose", {}, () => {
       if (typeof window !== "undefined") {
@@ -177,7 +218,9 @@ export const api = {
   deleteEntry: (id: string, force: boolean) =>
     call<BootState>("delete_entry", { id, force }, () => {
       browserMockReport.state.entries = browserMockReport.state.entries.filter((e) => e.id !== id);
-      browserMockReport.state.boot_order = browserMockReport.state.boot_order.filter((x) => x !== id);
+      browserMockReport.state.boot_order = browserMockReport.state.boot_order.filter(
+        (x) => x !== id
+      );
       return structuredClone(browserMockReport.state);
     }),
   setTimeoutSeconds: (seconds: number) =>
@@ -205,7 +248,11 @@ export const api = {
     }),
   setFastStartup: (enabled: boolean) =>
     call<FastStartupStatus>("set_fast_startup", { enabled }, () => {
-      browserMockReport.fast_startup = { supported: true, enabled, detail: `Preview Fast Startup: ${enabled}` };
+      browserMockReport.fast_startup = {
+        supported: true,
+        enabled,
+        detail: `Preview Fast Startup: ${enabled}`,
+      };
       return structuredClone(browserMockReport.fast_startup);
     }),
   exportBackup: () =>
@@ -246,6 +293,38 @@ export const api = {
       () =>
         `${user || "andy"} ALL=(root) NOPASSWD: /usr/bin/efibootmgr, /usr/sbin/efibootmgr, /usr/bin/systemctl reboot, /usr/bin/systemctl reboot --firmware-setup, /usr/bin/timedatectl set-local-rtc 0, /usr/bin/timedatectl set-local-rtc 1, /usr/sbin/update-grub\n`
     ),
+  getSettings: () => call<AppSettings>("get_settings", {}, loadPreviewSettings),
+  saveSettings: (newSettings: AppSettings) =>
+    call<AppSettings>("save_settings", { newSettings }, () => savePreviewSettings(newSettings)),
+  resetSettings: () =>
+    call<AppSettings>("reset_settings", {}, () => savePreviewSettings({ ...DEFAULT_SETTINGS })),
+  getAppInfo: () =>
+    call<AppInfo>("get_app_info", {}, () => ({
+      version: "0.1.2",
+      os: "preview",
+      arch: "x86_64",
+      default_backup_dir: "~/.local/share/dev.bootpilot.desktop/backups",
+      config_file_path: "~/.config/dev.bootpilot.desktop/settings.json",
+      repo_url: "https://github.com/aimuch/BootPilot",
+    })),
+  listAutoBackups: () => call<AutoBackupItem[]>("list_auto_backups", {}, () => [...previewBackups]),
+  runQuickBackup: () =>
+    call<QuickBackupResult>("run_quick_backup", {}, () => {
+      const name = `bootpilot-nvram-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+      const path = `~/.local/share/dev.bootpilot.desktop/backups/${name}`;
+      previewBackups = [
+        { name, path, size_bytes: 3560, modified_unix: Math.floor(Date.now() / 1000) },
+        ...previewBackups,
+      ];
+      return { path, entries_count: browserMockReport.state.entries.length };
+    }),
+  openBackupFolder: () => call<void>("open_backup_folder", {}, () => undefined),
+  openExternalUrl: (url: string) =>
+    call<void>("open_external_url", { url }, () => {
+      if (typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    }),
   relaunchElevated: () =>
     call<void>("relaunch_elevated", {}, () => {
       if (typeof window !== "undefined") {
