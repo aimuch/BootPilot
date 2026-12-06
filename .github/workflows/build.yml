@@ -1,0 +1,83 @@
+name: Build & Test BootPilot
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-core-and-cli:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build UI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+      - name: Test core and CLI
+        run: cargo test -p bootpilot-core -p bootpilot-cli
+
+  build-linux:
+    needs: test-core-and-cli
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf libxdo-dev libssl-dev
+      - name: Build UI & CLI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+          cargo build --release -p bootpilot-cli
+      - name: Build Linux installers (.deb & .AppImage)
+        env:
+          NO_STRIP: "true"
+        run: npx --yes @tauri-apps/cli@2 build --bundles deb,appimage
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootpilot-linux-x64
+          path: |
+            target/release/bootpilot
+            target/release/bundle/deb/*.deb
+            target/release/bundle/appimage/*.AppImage
+            scripts/linux/install-sudoers.sh
+
+  build-windows:
+    needs: test-core-and-cli
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build UI & CLI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+          cargo build --release -p bootpilot-cli
+      - name: Build Windows installers (.msi & NSIS)
+        run: npx --yes @tauri-apps/cli@2 build --bundles msi,nsis
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootpilot-windows-x64
+          path: |
+            target/release/bootpilot.exe
+            target/release/bundle/msi/*.msi
+            target/release/bundle/nsis/*.exe
+            scripts/windows/register-elevated-task.ps1

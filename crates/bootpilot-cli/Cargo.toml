@@ -1,0 +1,16 @@
+[package]
+name = "bootpilot-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "bootpilot"
+path = "src/main.rs"
+
+[dependencies]
+bootpilot-core = { path = "../bootpilot-core" }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
