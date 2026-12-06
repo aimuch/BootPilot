@@ -138,7 +138,18 @@ async function call<T>(cmd: string, args: Record<string, unknown> = {}, fallback
 
 export const api = {
   getBootState: () => call<BootState>("get_boot_state", {}, () => structuredClone(browserMockReport.state)),
-  diagnose: () => call<DiagnosticReport>("diagnose", {}, () => structuredClone(browserMockReport)),
+  diagnose: () =>
+    call<DiagnosticReport>("diagnose", {}, () => {
+      if (typeof window !== "undefined") {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("mock_error") === "elevation") {
+          throw new Error(
+            "Elevation required: Administrator privilege (SeSystemEnvironmentPrivilege) required to access UEFI NVRAM."
+          );
+        }
+      }
+      return structuredClone(browserMockReport);
+    }),
   setBootNext: (id: string, reboot: boolean) =>
     call<BootState>("set_boot_next", { id, reboot }, () => {
       browserMockReport.state.boot_next = reboot ? null : id;
@@ -235,4 +246,12 @@ export const api = {
       () =>
         `${user || "andy"} ALL=(root) NOPASSWD: /usr/bin/efibootmgr, /usr/sbin/efibootmgr, /usr/bin/systemctl reboot, /usr/bin/systemctl reboot --firmware-setup, /usr/bin/timedatectl set-local-rtc 0, /usr/bin/timedatectl set-local-rtc 1, /usr/sbin/update-grub\n`
     ),
+  relaunchElevated: () =>
+    call<void>("relaunch_elevated", {}, () => {
+      if (typeof window !== "undefined") {
+        const url = new URL(window.location.href);
+        url.searchParams.delete("mock_error");
+        window.history.replaceState({}, "", url.toString());
+      }
+    }),
 };

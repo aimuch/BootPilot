@@ -123,14 +123,27 @@ impl LinuxBackend {
         let output = if Self::is_root() {
             Command::new(prog).args(args).output()?
         } else {
-            let sudo_attempt = Command::new("sudo").arg("-n").arg(prog).args(args).output()?;
+            let sudo_attempt = Command::new("sudo")
+                .env("LC_ALL", "C")
+                .arg("-n")
+                .arg(prog)
+                .args(args)
+                .output()?;
             if sudo_attempt.status.success() {
                 sudo_attempt
             } else {
                 let stderr = String::from_utf8_lossy(&sudo_attempt.stderr);
-                let needs_pw = stderr.contains("password is required") || stderr.contains("a password is required");
+                let needs_pw = stderr.contains("password is required")
+                    || stderr.contains("a password is required")
+                    || stderr.contains("需要密码");
                 if needs_pw && Self::has_graphical_session() && which_exists("pkexec") {
-                    Command::new("pkexec").arg(prog).args(args).output()?
+                    let pk = Command::new("pkexec").arg(prog).args(args).output()?;
+                    if pk.status.code() == Some(126) {
+                        return Err(OsBootError::ElevationRequired(
+                            "Authentication cancelled by user.".to_string(),
+                        ));
+                    }
+                    pk
                 } else if needs_pw {
                     return Err(OsBootError::ElevationRequired(
                         "Root permission required. Run `sudo bootpilot install-sudoers --apply` once to allow passwordless switching."
@@ -286,7 +299,16 @@ impl BootBackend for LinuxBackend {
 
     fn read_state(&self) -> Result<BootState> {
         let bin = Self::resolve_efibootmgr_bin();
-        let out = Command::new(bin).arg("-v").output()?;
+        let out = Command::new(bin).arg("-v").output().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                OsBootError::Unsupported(
+                    "efibootmgr not found; install it with `sudo apt install efibootmgr`."
+                        .to_string(),
+                )
+            } else {
+                OsBootError::Io(e)
+            }
+        })?;
         if !out.status.success() {
             return Err(OsBootError::CommandFailed {
                 cmd: format!("{bin} -v"),

@@ -170,6 +170,51 @@ fn generate_sudoers_rule(user: Option<String>) -> Result<String, String> {
     generate_sudoers(&u).map_err(map_err)
 }
 
+#[tauri::command]
+fn relaunch_elevated(app: AppHandle<Wry>) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let exe = std::env::current_exe().map_err(map_err)?;
+        let verb: Vec<u16> = std::ffi::OsStr::new("runas")
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let file: Vec<u16> = exe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let ret = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                file.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (ret as isize) <= 32 {
+            return Err(format!(
+                "未能启动管理员提权窗口（可能已取消 UAC 授权，错误码 {}）",
+                ret as isize
+            ));
+        }
+        app.exit(0);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = app;
+        Err("当前系统支持按需提权，无需以管理员身份重启整个应用".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let backend = create_backend();
@@ -209,6 +254,7 @@ pub fn run() {
             diff_backup_payload,
             restore_backup_payload,
             generate_sudoers_rule,
+            relaunch_elevated,
         ])
         .run(tauri::generate_context!())
         .expect("error while running BootPilot Tauri application");

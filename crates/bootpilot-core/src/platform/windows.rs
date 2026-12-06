@@ -74,7 +74,8 @@ mod win_impl {
     use std::process::Command;
     use windows_sys::Win32::Foundation::{
         CloseHandle, GetLastError, ERROR_ENVVAR_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-        ERROR_PRIVILEGE_NOT_HELD, HANDLE, LUID,
+        ERROR_INVALID_FUNCTION, ERROR_NOT_ALL_ASSIGNED, ERROR_PRIVILEGE_NOT_HELD, ERROR_SUCCESS,
+        HANDLE, LUID,
     };
     use windows_sys::Win32::Security::{
         AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
@@ -122,14 +123,30 @@ mod win_impl {
                     Attributes: SE_PRIVILEGE_ENABLED,
                 }],
             };
-            AdjustTokenPrivileges(token, 0, &tp, 0, std::ptr::null_mut(), std::ptr::null_mut());
+            let adjusted = AdjustTokenPrivileges(
+                token,
+                0,
+                &tp,
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            );
             let err = GetLastError();
             CloseHandle(token);
-            if err == ERROR_PRIVILEGE_NOT_HELD {
+            if adjusted == 0
+                || err == ERROR_NOT_ALL_ASSIGNED
+                || err == ERROR_PRIVILEGE_NOT_HELD
+            {
                 return Err(OsBootError::ElevationRequired(
                     "Administrator privilege (SeSystemEnvironmentPrivilege) required to access UEFI NVRAM."
                         .to_string(),
                 ));
+            }
+            if err != ERROR_SUCCESS {
+                return Err(OsBootError::CommandFailed {
+                    cmd: "AdjustTokenPrivileges(SeSystemEnvironmentPrivilege)".to_string(),
+                    message: format!("Win32 error {err}"),
+                });
             }
         }
         Ok(())
@@ -164,6 +181,12 @@ mod win_impl {
                 buf.resize(buf.len() * 2, 0);
                 continue;
             }
+            if err == ERROR_INVALID_FUNCTION {
+                return Err(OsBootError::Unsupported(
+                    "UEFI firmware variables are not supported on this machine (Legacy BIOS mode)."
+                        .to_string(),
+                ));
+            }
             if err == ERROR_PRIVILEGE_NOT_HELD {
                 return Err(OsBootError::ElevationRequired(
                     "Administrator privilege required to read UEFI variables.".to_string(),
@@ -195,6 +218,12 @@ mod win_impl {
         };
         if ok == 0 {
             let err = unsafe { GetLastError() };
+            if err == ERROR_INVALID_FUNCTION {
+                return Err(OsBootError::Unsupported(
+                    "UEFI firmware variables are not supported on this machine (Legacy BIOS mode)."
+                        .to_string(),
+                ));
+            }
             if err == ERROR_PRIVILEGE_NOT_HELD {
                 return Err(OsBootError::ElevationRequired(
                     "Administrator privilege required to modify UEFI variables.".to_string(),

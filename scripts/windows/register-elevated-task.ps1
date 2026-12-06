@@ -1,13 +1,27 @@
 # Run as Administrator in PowerShell to register an elevated BootPilot scheduled task
 # that launches without UAC prompts at logon.
 param(
-    [string]$ExePath = "$env:LOCALAPPDATA\Programs\BootPilot\bootpilot-app.exe"
+    [string]$ExePath = ""
 )
 
 $ErrorActionPreference = "Stop"
 
-if (-not (Test-Path $ExePath)) {
-    Write-Warning "Executable not found at '$ExePath'. Pass -ExePath <full_path_to_bootpilot-app.exe>."
+if ([string]::IsNullOrWhiteSpace($ExePath)) {
+    $Candidates = @(
+        "$env:LOCALAPPDATA\BootPilot\bootpilot-app.exe",
+        "$env:LOCALAPPDATA\Programs\BootPilot\bootpilot-app.exe",
+        "$env:ProgramFiles\BootPilot\bootpilot-app.exe"
+    )
+    foreach ($Candidate in $Candidates) {
+        if (Test-Path $Candidate) {
+            $ExePath = $Candidate
+            break
+        }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($ExePath) -or -not (Test-Path $ExePath)) {
+    Write-Warning "Executable not found. Pass -ExePath <full_path_to_bootpilot-app.exe>."
     exit 1
 }
 
