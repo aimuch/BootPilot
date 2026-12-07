@@ -25,7 +25,7 @@ export interface StructuredError {
   hint: string | null;
 }
 
-const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
+export const KNOWN_ERROR_CODES: readonly ErrorCode[] = [
   "invalid_boot_id",
   "entry_not_found",
   "ambiguous_target",
@@ -44,7 +44,9 @@ const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>([
   "invalid_url",
   "network_error",
   "unknown",
-]);
+] as const;
+
+const KNOWN_CODES: ReadonlySet<string> = new Set<ErrorCode>(KNOWN_ERROR_CODES);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;

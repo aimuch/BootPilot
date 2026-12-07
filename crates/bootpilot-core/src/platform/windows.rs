@@ -359,7 +359,7 @@ mod win_impl {
                             partition_number: parsed.partition_number,
                             efi_path: parsed.efi_path,
                             raw_device_path: parsed.device_path_summary,
-                            raw_load_option_b64: Some(BASE64.encode(&raw)),
+                            raw_load_option_b64: Some(BASE64.encode(raw)),
                             health,
                             health_detail: None,
                         });
@@ -597,7 +597,7 @@ mod win_impl {
             write_reg_dword(
                 "SYSTEM\\CurrentControlSet\\Control\\Session Manager\\Power",
                 "HiberbootEnabled",
-                if enabled { 1 } else { 0 },
+                u32::from(enabled),
             )?;
             self.get_fast_startup_status()
         }

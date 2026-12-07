@@ -180,7 +180,7 @@ fn prune_old_auto_backups(dir: &Path, keep: usize) {
     if autos.len() <= keep {
         return;
     }
-    autos.sort_by(|a, b| b.0.cmp(&a.0));
+    autos.sort_by_key(|a| std::cmp::Reverse(a.0));
     for (_, path) in autos.into_iter().skip(keep) {
         let _ = fs::remove_file(path);
     }
@@ -235,7 +235,7 @@ pub fn list_backups(app: &AppHandle<Wry>, settings: &AppSettings) -> Vec<AutoBac
             })
         })
         .collect();
-    items.sort_by(|a, b| b.modified_unix.cmp(&a.modified_unix));
+    items.sort_by_key(|a| std::cmp::Reverse(a.modified_unix));
     items.truncate(30);
     items
 }

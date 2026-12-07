@@ -14,7 +14,11 @@ import {
   bootOrderReducer,
   createInitialBootOrderState,
 } from "../.test-dist/machines/bootOrderMachine.js";
-import { createStructuredError, normalizeError } from "../.test-dist/machines/errors.js";
+import {
+  createStructuredError,
+  KNOWN_ERROR_CODES,
+  normalizeError,
+} from "../.test-dist/machines/errors.js";
 import { DEFAULT_SETTINGS } from "../.test-dist/types.js";
 
 const mockReport = {
@@ -91,6 +95,22 @@ describe("Structured Error Normalization", () => {
     assert.equal(err.code, "elevation_required");
     assert.equal(err.recoverable, true);
     assert.equal(err.hint, "Run as admin");
+  });
+
+  it("preserves every registered KNOWN_ERROR_CODES value without falling back to unknown", () => {
+    assert.ok(KNOWN_ERROR_CODES.length >= 15);
+    for (const code of KNOWN_ERROR_CODES) {
+      const err = normalizeError({
+        code,
+        message: `msg:${code}`,
+        recoverable: true,
+        hint: `hint:${code}`,
+      });
+      assert.equal(err.code, code);
+      assert.equal(err.message, `msg:${code}`);
+      assert.equal(err.recoverable, true);
+      assert.equal(err.hint, `hint:${code}`);
+    }
   });
 
   it("classifies unknown codes safely without crashing", () => {

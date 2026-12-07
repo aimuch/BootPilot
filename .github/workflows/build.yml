@@ -19,13 +19,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - name: Check executable invariants
+        run: node scripts/check-invariants.mjs
       - name: Test & Build UI
         run: |
           npm --prefix ui ci
           npm --prefix ui test
           npm --prefix ui run build
-      - name: Test core and CLI
-        run: cargo test -p bootpilot-core -p bootpilot-cli
+      - name: Clippy & test core and CLI
+        run: |
+          cargo clippy -p bootpilot-core -p bootpilot-cli --all-targets -- -D warnings
+          cargo test -p bootpilot-core -p bootpilot-cli
 
   build-linux:
     needs: test-core-and-cli
@@ -44,6 +48,7 @@ jobs:
         run: |
           npm --prefix ui ci
           npm --prefix ui run build
+          cargo clippy --workspace --all-targets -- -D warnings
           cargo build --release -p bootpilot-cli
           mkdir -p src-tauri/binaries
           TARGET_TRIPLE="$(rustc -vV | awk '/host:/ { print $2 }')"
@@ -79,6 +84,7 @@ jobs:
         run: |
           npm --prefix ui ci
           npm --prefix ui run build
+          cargo clippy --workspace --all-targets -- -D warnings
           cargo build --release -p bootpilot-cli
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           $triple = (rustc -vV | Select-String '^host:\s*(.+)$').Matches[0].Groups[1].Value.Trim()

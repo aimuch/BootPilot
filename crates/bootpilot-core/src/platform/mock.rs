@@ -127,6 +127,12 @@ pub struct MockBackend {
     state_file: Option<PathBuf>,
 }
 
+impl Default for MockBackend {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
+
 impl MockBackend {
     pub fn new(state_file: Option<PathBuf>) -> Self {
         let initial = match &state_file {
@@ -139,6 +145,13 @@ impl MockBackend {
         Self {
             state: Mutex::new(initial),
             state_file,
+        }
+    }
+
+    pub fn with_state(state: MockState) -> Self {
+        Self {
+            state: Mutex::new(state),
+            state_file: None,
         }
     }
 
@@ -458,5 +471,16 @@ mod tests {
         let applied = mock.restore_backup(&backup, false).unwrap();
         assert_eq!(applied.restored_ids, vec!["0003"]);
         assert!(mock.read_state().unwrap().find_entry("0003").is_some());
+    }
+
+    #[test]
+    fn mock_default_and_with_state_constructors_work() {
+        let def = MockBackend::default();
+        assert_eq!(def.read_state().unwrap().boot_current.as_deref(), Some("0000"));
+
+        let mut custom = MockState::default();
+        custom.boot_state.timeout_seconds = Some(7);
+        let backend = MockBackend::with_state(custom);
+        assert_eq!(backend.read_state().unwrap().timeout_seconds, Some(7));
     }
 }
