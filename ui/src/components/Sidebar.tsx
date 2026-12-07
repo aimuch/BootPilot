@@ -10,6 +10,7 @@ import {
   Wrench,
 } from "lucide-react";
 import type { Dictionary } from "../i18n";
+import type { FirmwareSessionState } from "../machines/appMachine";
 import type { DiagnosticReport, NavTab } from "../types";
 import { BootPilotLogo } from "./OsIcon";
 
@@ -19,7 +20,7 @@ interface SidebarProps {
   activeTab: NavTab;
   onSelectTab: (tab: NavTab) => void;
   report: DiagnosticReport | null;
-  loadError: string | null;
+  firmwareStatus: FirmwareSessionState["status"];
   loading: boolean;
   hasUpdate: boolean;
   onRefresh: () => void;
@@ -31,7 +32,7 @@ export function Sidebar({
   activeTab,
   onSelectTab,
   report,
-  loadError,
+  firmwareStatus,
   loading,
   hasUpdate,
   onRefresh,
@@ -48,6 +49,11 @@ export function Sidebar({
     { id: "settings", label: t.navSettings, subtitle: t.navSettingsSub, icon: Settings },
   ];
 
+  const isElevationBlocked =
+    firmwareStatus === "elevation_required" || firmwareStatus === "relaunching";
+  const isLoadError = firmwareStatus === "load_error";
+  const hasFailure = isElevationBlocked || isLoadError;
+
   const hostBadge =
     state?.host_os === "windows"
       ? "Windows UEFI"
@@ -55,11 +61,13 @@ export function Sidebar({
         ? "Ubuntu / Linux"
         : state?.is_mock
           ? t.hostPreview
-          : loadError
+          : isElevationBlocked
             ? t.hostAwaitingAuth
-            : t.hostDetecting;
+            : isLoadError
+              ? t.hostLoadError
+              : t.hostDetecting;
 
-  const statusDotClass = loadError
+  const statusDotClass = hasFailure
     ? "bg-rose-400"
     : state?.is_mock
       ? "bg-amber-400"
@@ -112,6 +120,7 @@ export function Sidebar({
             <button
               key={item.id}
               type="button"
+              data-testid={`nav-${item.id}`}
               onClick={() => onSelectTab(item.id)}
               className={`group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-left transition-all duration-150 ${
                 active ? "bp-nav-active" : "bp-nav-idle"
@@ -154,7 +163,7 @@ export function Sidebar({
           <div className="flex items-center justify-between">
             <span className="bp-text-muted text-[11px]">{t.firmwareBackend}</span>
             <span className="bp-chip rounded-md px-1.5 py-0.5 font-mono text-[11px]">
-              {state?.backend_name ?? (loadError ? "disconnected" : "connecting")}
+              {state?.backend_name ?? (hasFailure ? "disconnected" : "connecting")}
             </span>
           </div>
 
@@ -172,10 +181,15 @@ export function Sidebar({
                   {t.privOnDemand}
                 </span>
               )
-            ) : loadError ? (
+            ) : isElevationBlocked ? (
               <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-500">
                 <ShieldAlert className="h-3.5 w-3.5" />
                 {t.privRequired}
+              </span>
+            ) : isLoadError ? (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-500">
+                <ShieldAlert className="h-3.5 w-3.5" />
+                {t.privUnavailable}
               </span>
             ) : (
               <span className="bp-text-faint text-[11px]">{t.privChecking}</span>
@@ -192,6 +206,7 @@ export function Sidebar({
 
         <button
           type="button"
+          data-testid="btn-refresh-firmware"
           onClick={onRefresh}
           disabled={loading}
           className="bp-btn-ghost flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-50"

@@ -167,6 +167,13 @@ export interface QuickBackupResult {
   entries_count: number;
 }
 
+export interface CliStatus {
+  in_path: boolean;
+  resolved_path: string | null;
+  bundled_path: string | null;
+  detail: string;
+}
+
 export interface UpdateCheckResult {
   current_version: string;
   latest_version: string;

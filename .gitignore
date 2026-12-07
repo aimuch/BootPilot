@@ -1,6 +1,8 @@
 /target
 ui/node_modules
 ui/dist
+ui/.test-dist
+src-tauri/binaries/
 .DS_Store
 *.bak
 *.log

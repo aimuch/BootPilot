@@ -1,13 +1,19 @@
-import { useState } from "react";
+import { useReducer } from "react";
 import {
   CheckCircle2,
   Download,
   FileJson2,
   FileUp,
+  Loader2,
   RotateCcw,
   ShieldAlert,
 } from "lucide-react";
 import type { Dictionary } from "../i18n";
+import {
+  backupWorkflowReducer,
+  INITIAL_BACKUP_STATE,
+} from "../machines/backupMachine";
+import { normalizeError } from "../machines/errors";
 import type { BackupDiff, BackupPayload, RestoreResult } from "../types";
 
 interface BackupViewProps {
@@ -19,44 +25,61 @@ interface BackupViewProps {
 }
 
 export function BackupView({ t, busy, onExport, onDiff, onRestore }: BackupViewProps) {
-  const [loadedPayload, setLoadedPayload] = useState<BackupPayload | null>(null);
-  const [loadedFileName, setLoadedFileName] = useState<string | null>(null);
-  const [diff, setDiff] = useState<BackupDiff | null>(null);
-  const [restoreResult, setRestoreResult] = useState<RestoreResult | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [workflow, dispatch] = useReducer(backupWorkflowReducer, INITIAL_BACKUP_STATE);
+
+  const loadedPayload =
+    workflow.status === "loaded" ||
+    workflow.status === "restoring" ||
+    workflow.status === "restored"
+      ? workflow.payload
+      : workflow.status === "error"
+        ? workflow.payload ?? null
+        : null;
+
+  const diff =
+    workflow.status === "loaded" ||
+    workflow.status === "restoring" ||
+    workflow.status === "restored"
+      ? workflow.diff
+      : workflow.status === "error"
+        ? workflow.diff ?? null
+        : null;
+
+  const loadedFileName =
+    workflow.status !== "empty" ? workflow.fileName ?? null : null;
+
+  const isRestoring = workflow.status === "restoring";
+  const isLoadingFile = workflow.status === "loading_file";
+  const controlsDisabled = busy || isRestoring || isLoadingFile;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    setErrorMsg(null);
-    setRestoreResult(null);
     const file = e.target.files?.[0];
     if (!file) return;
+    dispatch({ type: "FILE_SELECTED", fileName: file.name });
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as BackupPayload;
-      setLoadedPayload(parsed);
-      setLoadedFileName(file.name);
       const d = await onDiff(parsed);
-      setDiff(d);
+      dispatch({ type: "FILE_LOADED", fileName: file.name, payload: parsed, diff: d });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      dispatch({ type: "FILE_FAILED", fileName: file.name, error: normalizeError(err) });
     }
   };
 
   const runRestore = async (dryRun: boolean) => {
     if (!loadedPayload) return;
-    setErrorMsg(null);
+    dispatch({ type: "RESTORE_STARTED", dryRun });
     try {
       const res = await onRestore(loadedPayload, dryRun);
-      setRestoreResult(res);
       const refreshedDiff = await onDiff(loadedPayload);
-      setDiff(refreshedDiff);
+      dispatch({ type: "RESTORE_SUCCEEDED", diff: refreshedDiff, result: res });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
+      dispatch({ type: "RESTORE_FAILED", error: normalizeError(err) });
     }
   };
 
   return (
-    <div className="bp-animate-in space-y-6">
+    <div className="bp-animate-in space-y-6" data-bp-backup-state={workflow.status}>
       <div>
         <h1 className="bp-text text-2xl font-bold tracking-tight">{t.backupTitle}</h1>
         <p className="bp-text-muted mt-1 text-sm">{t.backupDesc}</p>
@@ -77,7 +100,8 @@ export function BackupView({ t, busy, onExport, onDiff, onRestore }: BackupViewP
           <div className="mt-5">
             <button
               type="button"
-              disabled={busy}
+              data-testid="btn-export-backup"
+              disabled={controlsDisabled}
               onClick={onExport}
               className="bp-accent-btn inline-flex w-full items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold disabled:opacity-45"
             >
@@ -105,20 +129,33 @@ export function BackupView({ t, busy, onExport, onDiff, onRestore }: BackupViewP
           </div>
           <div className="mt-5">
             <label className="bp-btn-ghost flex w-full cursor-pointer items-center justify-center gap-2 rounded-xl border-dashed px-4 py-2.5 text-sm font-medium">
-              <FileUp className="bp-accent-text h-4 w-4" />
+              {isLoadingFile ? (
+                <Loader2 className="bp-accent-text h-4 w-4 animate-spin" />
+              ) : (
+                <FileUp className="bp-accent-text h-4 w-4" />
+              )}
               <span className="truncate">
                 {loadedFileName ? `${t.loadedBackupPrefix}${loadedFileName}` : t.btnChooseBackup}
               </span>
-              <input type="file" accept=".json" className="hidden" onChange={handleFileChange} />
+              <input
+                type="file"
+                accept=".json"
+                disabled={controlsDisabled}
+                className="hidden"
+                onChange={handleFileChange}
+              />
             </label>
           </div>
         </div>
       </div>
 
-      {errorMsg && (
-        <div className="bp-badge-rose flex items-center gap-2.5 rounded-xl p-3.5 text-sm">
+      {workflow.status === "error" && (
+        <div
+          className="bp-badge-rose flex items-center gap-2.5 rounded-xl p-3.5 text-sm"
+          data-bp-error-code={workflow.error.code}
+        >
           <ShieldAlert className="h-4 w-4 shrink-0" />
-          <span>{errorMsg}</span>
+          <span>{workflow.error.message}</span>
         </div>
       )}
 
@@ -142,19 +179,28 @@ export function BackupView({ t, busy, onExport, onDiff, onRestore }: BackupViewP
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => runRestore(true)}
-                className="bp-btn-ghost rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-45"
+                data-testid="btn-restore-dry-run"
+                disabled={controlsDisabled}
+                onClick={() => void runRestore(true)}
+                className="bp-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-45"
               >
+                {isRestoring && workflow.dryRun && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 {t.btnDryRun}
               </button>
               <button
                 type="button"
-                disabled={busy || (diff.missing_entries.length === 0 && !diff.order_changed)}
-                onClick={() => runRestore(false)}
+                data-testid="btn-restore-apply"
+                disabled={
+                  controlsDisabled || (diff.missing_entries.length === 0 && !diff.order_changed)
+                }
+                onClick={() => void runRestore(false)}
                 className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-3.5 py-2 text-xs font-semibold text-white shadow-md shadow-amber-500/20 transition hover:from-amber-400 hover:to-orange-500 disabled:opacity-40"
               >
-                <RotateCcw className="h-3.5 w-3.5" />
+                {isRestoring && !workflow.dryRun ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RotateCcw className="h-3.5 w-3.5" />
+                )}
                 {t.btnRestoreNvram}
               </button>
             </div>
@@ -201,22 +247,22 @@ export function BackupView({ t, busy, onExport, onDiff, onRestore }: BackupViewP
             </div>
           )}
 
-          {restoreResult && (
+          {workflow.status === "restored" && (
             <div className="bp-badge-emerald rounded-xl p-3.5 text-xs">
               <div className="flex items-center gap-2 font-semibold">
                 <CheckCircle2 className="h-4 w-4" />
-                <span>{restoreResult.dry_run ? t.restoreDryTitle : t.restoreDoneTitle}</span>
+                <span>{workflow.result.dry_run ? t.restoreDryTitle : t.restoreDoneTitle}</span>
               </div>
               <div className="mt-1.5 opacity-90">
                 {t.restoreRestored}
-                {restoreResult.restored_ids.join(", ") || t.noneText} · {t.restoreSkipped}
-                {restoreResult.skipped_ids.join(", ") || t.noneText} · {t.restoreOrderUpdated}
-                {restoreResult.order_updated ? t.yesText : t.noText}
+                {workflow.result.restored_ids.join(", ") || t.noneText} · {t.restoreSkipped}
+                {workflow.result.skipped_ids.join(", ") || t.noneText} · {t.restoreOrderUpdated}
+                {workflow.result.order_updated ? t.yesText : t.noText}
               </div>
-              {restoreResult.warnings.length > 0 && (
+              {workflow.result.warnings.length > 0 && (
                 <div className="mt-1.5 text-amber-500">
                   {t.restoreWarnings}
-                  {restoreResult.warnings.join("; ")}
+                  {workflow.result.warnings.join("; ")}
                 </div>
               )}
             </div>

@@ -2,6 +2,7 @@ import {
   Archive,
   Check,
   CheckCircle2,
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
@@ -16,7 +17,9 @@ import {
   RotateCcw,
   Sparkles,
   Sun,
+  Terminal,
 } from "lucide-react";
+import { useState } from "react";
 import type { Dictionary } from "../i18n";
 import type {
   AccentColor,
@@ -24,6 +27,7 @@ import type {
   AppLanguage,
   AppSettings,
   AutoBackupItem,
+  CliStatus,
   ThemeMode,
   UpdateChannel,
   UpdateCheckResult,
@@ -33,6 +37,8 @@ interface SettingsViewProps {
   t: Dictionary;
   settings: AppSettings;
   appInfo: AppInfo | null;
+  cliStatus: CliStatus | null;
+  installingCli: boolean;
   hostOs: string;
   backups: AutoBackupItem[];
   updateInfo: UpdateCheckResult | null;
@@ -45,6 +51,7 @@ interface SettingsViewProps {
   onPickBackupDir: () => void;
   onOpenBackupDir: () => void;
   onRunQuickBackup: () => void;
+  onInstallCli: () => void;
   onCheckUpdate: () => void;
   onOpenUrl: (url: string) => void;
 }
@@ -121,6 +128,8 @@ export function SettingsView({
   t,
   settings,
   appInfo,
+  cliStatus,
+  installingCli,
   hostOs,
   backups,
   updateInfo,
@@ -133,9 +142,20 @@ export function SettingsView({
   onPickBackupDir,
   onOpenBackupDir,
   onRunQuickBackup,
+  onInstallCli,
   onCheckUpdate,
   onOpenUrl,
 }: SettingsViewProps) {
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const copyCmd = async (cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedCmd(cmd);
+      setTimeout(() => setCopiedCmd((prev) => (prev === cmd ? null : prev)), 1500);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
   const autostartDesc =
     hostOs === "windows"
       ? t.autostartDescWin
@@ -198,6 +218,7 @@ export function SettingsView({
                   <button
                     key={opt.id}
                     type="button"
+                    data-testid={`settings-theme-${opt.id}`}
                     onClick={() => onUpdateSettings({ theme_mode: opt.id })}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
                       active ? "bp-accent-btn" : "bp-text-muted hover:bp-text"
@@ -224,6 +245,7 @@ export function SettingsView({
                   <button
                     key={opt.id}
                     type="button"
+                    data-testid={`settings-accent-${opt.id}`}
                     title={t[opt.nameKey]}
                     onClick={() => onUpdateSettings({ accent_color: opt.id })}
                     className={`group inline-flex items-center justify-center gap-2 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
@@ -267,6 +289,7 @@ export function SettingsView({
                   <button
                     key={opt.id}
                     type="button"
+                    data-testid={`settings-lang-${opt.id}`}
                     onClick={() => onUpdateSettings({ language: opt.id })}
                     className={`rounded-lg px-3.5 py-1.5 text-xs font-medium transition ${
                       active ? "bp-accent-btn" : "bp-text-muted hover:bp-text"
@@ -412,6 +435,7 @@ export function SettingsView({
                 </button>
                 <button
                   type="button"
+                  data-testid="btn-backup-now"
                   disabled={backingUp}
                   onClick={onRunQuickBackup}
                   className="bp-accent-btn inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold disabled:opacity-45"
@@ -454,7 +478,90 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* 4. Updates & About */}
+      {/* 4. Command-Line Interface (bootpilot CLI) */}
+      <section className="bp-card rounded-2xl p-5.5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--bp-border)] pb-4">
+          <div className="flex items-center gap-3">
+            <div className="bp-accent-pill flex h-9 w-9 items-center justify-center rounded-xl">
+              <Terminal className="h-4.5 w-4.5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="bp-text text-sm font-bold">{t.secCli}</h2>
+                {cliStatus && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                      cliStatus.in_path ? "bp-badge-emerald" : "bp-badge-amber"
+                    }`}
+                  >
+                    {cliStatus.in_path ? t.cliReadyBadge : t.cliPendingBadge}
+                  </span>
+                )}
+              </div>
+              <p className="bp-text-muted text-xs">{t.secCliSub}</p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            data-testid="btn-install-cli"
+            disabled={installingCli || (!cliStatus?.bundled_path && !cliStatus?.in_path)}
+            onClick={onInstallCli}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition disabled:opacity-45 ${
+              cliStatus?.in_path ? "bp-btn-ghost" : "bp-accent-btn"
+            }`}
+          >
+            <Terminal className="h-3.5 w-3.5" />
+            <span>
+              {installingCli
+                ? t.cliInstalling
+                : cliStatus?.in_path
+                  ? t.cliReinstallBtn
+                  : t.cliInstallBtn}
+            </span>
+          </button>
+        </div>
+
+        <div className="space-y-3 pt-4">
+          {cliStatus && (
+            <div className="bp-inset bp-text-muted rounded-xl px-3.5 py-2.5 font-mono text-[11px]">
+              {cliStatus.detail}
+            </div>
+          )}
+
+          <div>
+            <div className="bp-text-muted mb-2 text-xs font-semibold">{t.cliExamplesTitle}</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {[
+                "bootpilot status",
+                "bootpilot next win --reboot",
+                "bootpilot doctor --json",
+              ].map((cmd) => (
+                <div
+                  key={cmd}
+                  className="bp-inset flex items-center justify-between gap-2 rounded-xl px-3 py-2 font-mono text-[11px]"
+                >
+                  <span className="bp-accent-text truncate">{cmd}</span>
+                  <button
+                    type="button"
+                    onClick={() => void copyCmd(cmd)}
+                    className="bp-text-faint shrink-0 rounded p-1 transition hover:bg-[var(--bp-hover-bg)] hover:text-[var(--bp-text)]"
+                    title={cmd}
+                  >
+                    {copiedCmd === cmd ? (
+                      <Check className="h-3 w-3 text-emerald-500" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 5. Updates & About */}
       <section className="bp-card rounded-2xl p-5.5">
         <div className="flex items-center gap-3 pb-4 border-b border-[var(--bp-border)]">
           <div className="bp-badge-violet flex h-9 w-9 items-center justify-center rounded-xl">
@@ -515,7 +622,7 @@ export function SettingsView({
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="bp-text text-sm font-bold">
-                    BootPilot v{appInfo?.version ?? "0.1.2"}
+                    BootPilot v{appInfo?.version ?? "0.1.3"}
                   </span>
                   {updateInfo &&
                     (updateInfo.has_update ? (
@@ -562,6 +669,7 @@ export function SettingsView({
                 )}
                 <button
                   type="button"
+                  data-testid="btn-check-updates"
                   disabled={checkingUpdate}
                   onClick={onCheckUpdate}
                   className="bp-btn-ghost inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-45"
@@ -577,7 +685,7 @@ export function SettingsView({
               <div className="bp-inset rounded-xl px-3.5 py-2.5">
                 <div className="bp-text-faint text-[11px]">{t.currentVersionLabel}</div>
                 <div className="bp-text mt-0.5 font-mono font-semibold">
-                  v{appInfo?.version ?? "0.1.2"}
+                  v{appInfo?.version ?? "0.1.3"}
                 </div>
               </div>
               <div className="bp-inset rounded-xl px-3.5 py-2.5">

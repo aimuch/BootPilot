@@ -67,6 +67,7 @@ export function ConfirmModal({
           </div>
           <button
             type="button"
+            data-testid="btn-close-modal"
             onClick={onCancel}
             disabled={busy}
             className="bp-text-muted rounded-lg p-1.5 transition hover:bg-[var(--bp-hover-bg)] disabled:opacity-40"
@@ -80,6 +81,7 @@ export function ConfirmModal({
         <div className="mt-6 flex justify-end gap-2.5">
           <button
             type="button"
+            data-testid="btn-cancel-modal"
             onClick={onCancel}
             disabled={busy}
             className="bp-btn-ghost rounded-xl px-4 py-2 text-sm font-medium disabled:opacity-45"
@@ -88,6 +90,7 @@ export function ConfirmModal({
           </button>
           <button
             type="button"
+            data-testid="btn-confirm-modal"
             onClick={onConfirm}
             disabled={busy}
             className={`rounded-xl px-4.5 py-2 text-sm font-semibold text-white shadow-lg transition disabled:opacity-45 ${

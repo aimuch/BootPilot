@@ -1,0 +1,20 @@
+{
+  "bundle": {
+    "externalBin": [
+      "binaries/bootpilot"
+    ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "./windows/hooks.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "./windows/path-fragment.wxs"
+        ],
+        "componentRefs": [
+          "BootPilotPathEnv"
+        ]
+      }
+    }
+  }
+}

@@ -5,9 +5,9 @@ use bootpilot_core::backup::{create_backup, diff_backup};
 use bootpilot_core::platform::linux::generate_sudoers;
 use bootpilot_core::{
     create_backend, BackupDiff, BackupPayload, BootBackend, BootState, DiagnosticReport,
-    FastStartupStatus, GrubStatus, RestoreResult, RtcMode, RtcStatus,
+    ErrorPayload, FastStartupStatus, GrubStatus, OsBootError, RestoreResult, RtcMode, RtcStatus,
 };
-use settings::{AppInfo, AppSettings, AutoBackupItem, QuickBackupResult};
+use settings::{AppInfo, AppSettings, AutoBackupItem, CliStatus, QuickBackupResult};
 use std::sync::{Arc, RwLock};
 use tauri::{AppHandle, Manager, State, WindowEvent, Wry};
 
@@ -16,8 +16,17 @@ struct AppState {
     settings: RwLock<AppSettings>,
 }
 
-fn map_err<E: std::fmt::Display>(err: E) -> String {
-    err.to_string()
+fn map_core_err(err: OsBootError) -> ErrorPayload {
+    err.to_payload()
+}
+
+fn map_plain_err(code: &str, err: impl std::fmt::Display) -> ErrorPayload {
+    ErrorPayload {
+        code: code.to_string(),
+        message: err.to_string(),
+        recoverable: matches!(code, "elevation_required" | "elevation_cancelled"),
+        hint: None,
+    }
 }
 
 fn snapshot_settings(state: &AppState) -> AppSettings {
@@ -29,13 +38,13 @@ fn snapshot_settings(state: &AppState) -> AppSettings {
 }
 
 #[tauri::command]
-fn get_boot_state(state: State<AppState>) -> Result<BootState, String> {
-    state.backend.read_state().map_err(map_err)
+fn get_boot_state(state: State<AppState>) -> Result<BootState, ErrorPayload> {
+    state.backend.read_state().map_err(map_core_err)
 }
 
 #[tauri::command]
-fn diagnose(state: State<AppState>) -> Result<DiagnosticReport, String> {
-    state.backend.diagnose().map_err(map_err)
+fn diagnose(state: State<AppState>) -> Result<DiagnosticReport, ErrorPayload> {
+    state.backend.diagnose().map_err(map_core_err)
 }
 
 #[tauri::command]
@@ -44,20 +53,23 @@ fn set_boot_next(
     state: State<AppState>,
     id: String,
     reboot: bool,
-) -> Result<BootState, String> {
-    state.backend.set_boot_next(&id).map_err(map_err)?;
+) -> Result<BootState, ErrorPayload> {
+    state.backend.set_boot_next(&id).map_err(map_core_err)?;
     if reboot {
-        state.backend.reboot_now().map_err(map_err)?;
+        state.backend.reboot_now().map_err(map_core_err)?;
     }
-    let updated = state.backend.read_state().map_err(map_err)?;
+    let updated = state.backend.read_state().map_err(map_core_err)?;
     tray::refresh_tray(&app, &updated);
     Ok(updated)
 }
 
 #[tauri::command]
-fn clear_boot_next(app: AppHandle<Wry>, state: State<AppState>) -> Result<BootState, String> {
-    state.backend.clear_boot_next().map_err(map_err)?;
-    let updated = state.backend.read_state().map_err(map_err)?;
+fn clear_boot_next(
+    app: AppHandle<Wry>,
+    state: State<AppState>,
+) -> Result<BootState, ErrorPayload> {
+    state.backend.clear_boot_next().map_err(map_core_err)?;
+    let updated = state.backend.read_state().map_err(map_core_err)?;
     tray::refresh_tray(&app, &updated);
     Ok(updated)
 }
@@ -67,11 +79,11 @@ fn set_boot_order(
     app: AppHandle<Wry>,
     state: State<AppState>,
     ids: Vec<String>,
-) -> Result<BootState, String> {
+) -> Result<BootState, ErrorPayload> {
     let cur_settings = snapshot_settings(&state);
     settings::maybe_auto_backup(&app, &cur_settings, state.backend.as_ref(), "order");
-    state.backend.set_boot_order(&ids).map_err(map_err)?;
-    let updated = state.backend.read_state().map_err(map_err)?;
+    state.backend.set_boot_order(&ids).map_err(map_core_err)?;
+    let updated = state.backend.read_state().map_err(map_core_err)?;
     tray::refresh_tray(&app, &updated);
     Ok(updated)
 }
@@ -82,9 +94,12 @@ fn set_entry_active(
     state: State<AppState>,
     id: String,
     active: bool,
-) -> Result<BootState, String> {
-    state.backend.set_entry_active(&id, active).map_err(map_err)?;
-    let updated = state.backend.read_state().map_err(map_err)?;
+) -> Result<BootState, ErrorPayload> {
+    state
+        .backend
+        .set_entry_active(&id, active)
+        .map_err(map_core_err)?;
+    let updated = state.backend.read_state().map_err(map_core_err)?;
     tray::refresh_tray(&app, &updated);
     Ok(updated)
 }
@@ -95,11 +110,14 @@ fn delete_entry(
     state: State<AppState>,
     id: String,
     force: bool,
-) -> Result<BootState, String> {
+) -> Result<BootState, ErrorPayload> {
     let cur_settings = snapshot_settings(&state);
     settings::maybe_auto_backup(&app, &cur_settings, state.backend.as_ref(), "delete");
-    state.backend.delete_entry(&id, force).map_err(map_err)?;
-    let updated = state.backend.read_state().map_err(map_err)?;
+    state
+        .backend
+        .delete_entry(&id, force)
+        .map_err(map_core_err)?;
+    let updated = state.backend.read_state().map_err(map_core_err)?;
     tray::refresh_tray(&app, &updated);
     Ok(updated)
 }
@@ -109,45 +127,57 @@ fn set_timeout_seconds(
     app: AppHandle<Wry>,
     state: State<AppState>,
     seconds: u16,
-) -> Result<BootState, String> {
-    state.backend.set_timeout(seconds).map_err(map_err)?;
-    let updated = state.backend.read_state().map_err(map_err)?;
+) -> Result<BootState, ErrorPayload> {
+    state.backend.set_timeout(seconds).map_err(map_core_err)?;
+    let updated = state.backend.read_state().map_err(map_core_err)?;
     tray::refresh_tray(&app, &updated);
     Ok(updated)
 }
 
 #[tauri::command]
-fn reboot_to_firmware(state: State<AppState>) -> Result<(), String> {
-    state.backend.reboot_to_firmware().map_err(map_err)
+fn reboot_to_firmware(state: State<AppState>) -> Result<(), ErrorPayload> {
+    state.backend.reboot_to_firmware().map_err(map_core_err)
 }
 
 #[tauri::command]
-fn set_grub_mode(state: State<AppState>, pure_single_os: bool) -> Result<GrubStatus, String> {
-    state.backend.set_grub_mode(pure_single_os).map_err(map_err)
+fn set_grub_mode(
+    state: State<AppState>,
+    pure_single_os: bool,
+) -> Result<GrubStatus, ErrorPayload> {
+    state
+        .backend
+        .set_grub_mode(pure_single_os)
+        .map_err(map_core_err)
 }
 
 #[tauri::command]
-fn set_rtc_mode(state: State<AppState>, mode: RtcMode) -> Result<RtcStatus, String> {
-    state.backend.set_rtc_mode(mode).map_err(map_err)
+fn set_rtc_mode(state: State<AppState>, mode: RtcMode) -> Result<RtcStatus, ErrorPayload> {
+    state.backend.set_rtc_mode(mode).map_err(map_core_err)
 }
 
 #[tauri::command]
-fn set_fast_startup(state: State<AppState>, enabled: bool) -> Result<FastStartupStatus, String> {
-    state.backend.set_fast_startup(enabled).map_err(map_err)
+fn set_fast_startup(
+    state: State<AppState>,
+    enabled: bool,
+) -> Result<FastStartupStatus, ErrorPayload> {
+    state
+        .backend
+        .set_fast_startup(enabled)
+        .map_err(map_core_err)
 }
 
 #[tauri::command]
-fn export_backup(state: State<AppState>) -> Result<BackupPayload, String> {
-    let st = state.backend.read_state().map_err(map_err)?;
+fn export_backup(state: State<AppState>) -> Result<BackupPayload, ErrorPayload> {
+    let st = state.backend.read_state().map_err(map_core_err)?;
     Ok(create_backup(&st))
 }
 
 #[tauri::command]
-fn save_backup_file(state: State<AppState>, path: String) -> Result<BackupPayload, String> {
-    let st = state.backend.read_state().map_err(map_err)?;
+fn save_backup_file(state: State<AppState>, path: String) -> Result<BackupPayload, ErrorPayload> {
+    let st = state.backend.read_state().map_err(map_core_err)?;
     let payload = create_backup(&st);
-    let json = serde_json::to_string_pretty(&payload).map_err(map_err)?;
-    std::fs::write(&path, json).map_err(map_err)?;
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| map_plain_err("json_error", e))?;
+    std::fs::write(&path, json).map_err(|e| map_plain_err("io_error", e))?;
     Ok(payload)
 }
 
@@ -155,8 +185,8 @@ fn save_backup_file(state: State<AppState>, path: String) -> Result<BackupPayloa
 fn diff_backup_payload(
     state: State<AppState>,
     payload: BackupPayload,
-) -> Result<BackupDiff, String> {
-    let st = state.backend.read_state().map_err(map_err)?;
+) -> Result<BackupDiff, ErrorPayload> {
+    let st = state.backend.read_state().map_err(map_core_err)?;
     Ok(diff_backup(&st, &payload))
 }
 
@@ -166,7 +196,7 @@ fn restore_backup_payload(
     state: State<AppState>,
     payload: BackupPayload,
     dry_run: bool,
-) -> Result<RestoreResult, String> {
+) -> Result<RestoreResult, ErrorPayload> {
     if !dry_run {
         let cur_settings = snapshot_settings(&state);
         settings::maybe_auto_backup(&app, &cur_settings, state.backend.as_ref(), "restore");
@@ -174,7 +204,7 @@ fn restore_backup_payload(
     let res = state
         .backend
         .restore_backup(&payload, dry_run)
-        .map_err(map_err)?;
+        .map_err(map_core_err)?;
     if !dry_run {
         tray::refresh_tray_from_backend(&app, state.backend.as_ref());
     }
@@ -182,11 +212,11 @@ fn restore_backup_payload(
 }
 
 #[tauri::command]
-fn generate_sudoers_rule(user: Option<String>) -> Result<String, String> {
+fn generate_sudoers_rule(user: Option<String>) -> Result<String, ErrorPayload> {
     let u = user
         .or_else(|| std::env::var("USER").ok())
         .unwrap_or_else(|| "andy".to_string());
-    generate_sudoers(&u).map_err(map_err)
+    generate_sudoers(&u).map_err(map_core_err)
 }
 
 #[tauri::command]
@@ -203,15 +233,17 @@ fn save_settings(
     app: AppHandle<Wry>,
     state: State<AppState>,
     mut new_settings: AppSettings,
-) -> Result<AppSettings, String> {
+) -> Result<AppSettings, ErrorPayload> {
     let prev = snapshot_settings(&state);
     if prev.launch_at_startup != new_settings.launch_at_startup
         || (new_settings.launch_at_startup && prev.start_minimized != new_settings.start_minimized)
     {
-        settings::apply_autostart(new_settings.launch_at_startup, new_settings.start_minimized)?;
+        settings::apply_autostart(new_settings.launch_at_startup, new_settings.start_minimized)
+            .map_err(|e| map_plain_err("autostart_error", e))?;
         new_settings.launch_at_startup = settings::query_autostart();
     }
-    settings::persist_settings(&app, &new_settings)?;
+    settings::persist_settings(&app, &new_settings)
+        .map_err(|e| map_plain_err("settings_error", e))?;
     if let Ok(mut guard) = state.settings.write() {
         *guard = new_settings.clone();
     }
@@ -219,13 +251,16 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn reset_settings(app: AppHandle<Wry>, state: State<AppState>) -> Result<AppSettings, String> {
+fn reset_settings(
+    app: AppHandle<Wry>,
+    state: State<AppState>,
+) -> Result<AppSettings, ErrorPayload> {
     let prev = snapshot_settings(&state);
     if prev.launch_at_startup {
         let _ = settings::apply_autostart(false, false);
     }
     let defaults = AppSettings::default();
-    settings::persist_settings(&app, &defaults)?;
+    settings::persist_settings(&app, &defaults).map_err(|e| map_plain_err("settings_error", e))?;
     if let Ok(mut guard) = state.settings.write() {
         *guard = defaults.clone();
     }
@@ -247,32 +282,43 @@ fn list_auto_backups(app: AppHandle<Wry>, state: State<AppState>) -> Vec<AutoBac
 fn run_quick_backup(
     app: AppHandle<Wry>,
     state: State<AppState>,
-) -> Result<QuickBackupResult, String> {
+) -> Result<QuickBackupResult, ErrorPayload> {
     let cur = snapshot_settings(&state);
     settings::run_quick_backup(&app, &cur, state.backend.as_ref())
+        .map_err(|e| map_plain_err("backup_error", e))
 }
 
 #[tauri::command]
-fn open_backup_folder(app: AppHandle<Wry>, state: State<AppState>) -> Result<(), String> {
+fn open_backup_folder(app: AppHandle<Wry>, state: State<AppState>) -> Result<(), ErrorPayload> {
     let cur = snapshot_settings(&state);
     let dir = settings::effective_backup_dir(&app, &cur);
-    settings::open_path_in_file_manager(&dir)
+    settings::open_path_in_file_manager(&dir).map_err(|e| map_plain_err("io_error", e))
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    settings::open_external_url(&url)
+fn open_external_url(url: String) -> Result<(), ErrorPayload> {
+    settings::open_external_url(&url).map_err(|e| map_plain_err("invalid_url", e))
 }
 
 #[tauri::command]
-fn relaunch_elevated(app: AppHandle<Wry>) -> Result<(), String> {
+fn get_cli_status() -> CliStatus {
+    settings::get_cli_status()
+}
+
+#[tauri::command]
+fn install_cli_to_path() -> Result<CliStatus, ErrorPayload> {
+    settings::install_cli_to_path().map_err(|e| map_plain_err("cli_install_error", e))
+}
+
+#[tauri::command]
+fn relaunch_elevated(app: AppHandle<Wry>) -> Result<(), ErrorPayload> {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::UI::Shell::ShellExecuteW;
         use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-        let exe = std::env::current_exe().map_err(map_err)?;
+        let exe = std::env::current_exe().map_err(|e| map_plain_err("io_error", e))?;
         let verb: Vec<u16> = std::ffi::OsStr::new("runas")
             .encode_wide()
             .chain(std::iter::once(0))
@@ -293,9 +339,12 @@ fn relaunch_elevated(app: AppHandle<Wry>) -> Result<(), String> {
             )
         };
         if (ret as isize) <= 32 {
-            return Err(format!(
-                "未能启动管理员提权窗口（可能已取消 UAC 授权，错误码 {}）",
-                ret as isize
+            return Err(map_plain_err(
+                "elevation_cancelled",
+                format!(
+                    "未能启动管理员提权窗口（可能已取消 UAC 授权，错误码 {}）",
+                    ret as isize
+                ),
             ));
         }
         app.exit(0);
@@ -305,7 +354,10 @@ fn relaunch_elevated(app: AppHandle<Wry>) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
     {
         let _ = app;
-        Err("当前系统支持按需提权，无需以管理员身份重启整个应用".to_string())
+        Err(map_plain_err(
+            "unsupported",
+            "当前系统支持按需提权，无需以管理员身份重启整个应用",
+        ))
     }
 }
 
@@ -375,6 +427,8 @@ pub fn run() {
             run_quick_backup,
             open_backup_folder,
             open_external_url,
+            get_cli_status,
+            install_cli_to_path,
             relaunch_elevated,
         ])
         .run(tauri::generate_context!())

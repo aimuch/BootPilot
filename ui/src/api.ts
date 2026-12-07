@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { createStructuredError, normalizeError, type StructuredError } from "./machines/errors";
 import {
   DEFAULT_SETTINGS,
   type AppInfo,
@@ -7,6 +9,7 @@ import {
   type BackupDiff,
   type BackupPayload,
   type BootState,
+  type CliStatus,
   type DiagnosticReport,
   type FastStartupStatus,
   type GrubStatus,
@@ -183,9 +186,25 @@ export const api = {
     call<DiagnosticReport>("diagnose", {}, () => {
       if (typeof window !== "undefined") {
         const params = new URLSearchParams(window.location.search);
-        if (params.get("mock_error") === "elevation") {
-          throw new Error(
-            "Elevation required: Administrator privilege (SeSystemEnvironmentPrivilege) required to access UEFI NVRAM."
+        const mockErr = params.get("mock_error");
+        if (mockErr === "elevation") {
+          throw createStructuredError(
+            "elevation_required",
+            "Elevation required: Administrator privilege (SeSystemEnvironmentPrivilege) required to access UEFI NVRAM.",
+            {
+              recoverable: true,
+              hint: "Relaunch BootPilot as Administrator on Windows, or configure sudoers / authenticate via pkexec on Linux.",
+            }
+          );
+        }
+        if (mockErr === "unsupported") {
+          throw createStructuredError(
+            "unsupported",
+            "UEFI firmware variables are not supported on this machine (Legacy BIOS mode).",
+            {
+              recoverable: false,
+              hint: "Verify this machine booted in UEFI mode and required platform utilities (e.g. efibootmgr) are installed.",
+            }
           );
         }
       }
@@ -300,12 +319,26 @@ export const api = {
     call<AppSettings>("reset_settings", {}, () => savePreviewSettings({ ...DEFAULT_SETTINGS })),
   getAppInfo: () =>
     call<AppInfo>("get_app_info", {}, () => ({
-      version: "0.1.2",
+      version: "0.1.3",
       os: "preview",
       arch: "x86_64",
       default_backup_dir: "~/.local/share/dev.bootpilot.desktop/backups",
       config_file_path: "~/.config/dev.bootpilot.desktop/settings.json",
       repo_url: "https://github.com/aimuch/BootPilot",
+    })),
+  getCliStatus: () =>
+    call<CliStatus>("get_cli_status", {}, () => ({
+      in_path: true,
+      resolved_path: "/usr/bin/bootpilot",
+      bundled_path: "/usr/bin/bootpilot",
+      detail: "Ready at /usr/bin/bootpilot",
+    })),
+  installCliToPath: () =>
+    call<CliStatus>("install_cli_to_path", {}, () => ({
+      in_path: true,
+      resolved_path: "/usr/bin/bootpilot",
+      bundled_path: "/usr/bin/bootpilot",
+      detail: "Ready at /usr/bin/bootpilot",
     })),
   listAutoBackups: () => call<AutoBackupItem[]>("list_auto_backups", {}, () => [...previewBackups]),
   runQuickBackup: () =>
@@ -333,4 +366,28 @@ export const api = {
         window.history.replaceState({}, "", url.toString());
       }
     }),
+  subscribeTrayEvents: async (handlers: {
+    onStateChanged: (reason: string) => void;
+    onTrayError: (error: StructuredError) => void;
+  }): Promise<() => void> => {
+    if (!isTauriRuntime()) {
+      return () => undefined;
+    }
+    const unlisteners: UnlistenFn[] = [];
+    unlisteners.push(
+      await listen<string>("bootpilot://state-changed", (ev) => {
+        handlers.onStateChanged(ev.payload);
+      })
+    );
+    unlisteners.push(
+      await listen<unknown>("bootpilot://tray-error", (ev) => {
+        handlers.onTrayError(normalizeError(ev.payload));
+      })
+    );
+    return () => {
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
+    };
+  },
 };

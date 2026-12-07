@@ -20,10 +20,14 @@ npm --prefix ui run build
 
 echo "==> Building bootpilot CLI (release)..."
 cargo build --release -p bootpilot-cli
+mkdir -p src-tauri/binaries
+TARGET_TRIPLE="$(rustc -vV | awk '/host:/ { print $2 }')"
+cp target/release/bootpilot "src-tauri/binaries/bootpilot-${TARGET_TRIPLE}"
+chmod +x "src-tauri/binaries/bootpilot-${TARGET_TRIPLE}"
 
 echo "==> Building BootPilot desktop app (Tauri bundle)..."
 if command -v cargo-tauri >/dev/null 2>&1 || cargo tauri --version >/dev/null 2>&1; then
-  cargo tauri build
+  cargo tauri build --config src-tauri/tauri.bundle.conf.json
 else
   cargo build --release -p bootpilot-app
   echo "Note: install tauri-cli ('cargo install tauri-cli --version ^2') to generate .deb / .AppImage bundles."

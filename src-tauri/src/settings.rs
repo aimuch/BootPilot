@@ -64,6 +64,14 @@ pub struct QuickBackupResult {
     pub entries_count: usize,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct CliStatus {
+    pub in_path: bool,
+    pub resolved_path: Option<String>,
+    pub bundled_path: Option<String>,
+    pub detail: String,
+}
+
 pub fn settings_file_path(app: &AppHandle<Wry>) -> PathBuf {
     let base = app
         .path()
@@ -512,5 +520,183 @@ pub fn apply_autostart(enabled: bool, start_minimized: bool) -> Result<(), Strin
         );
         fs::write(&path, plist).map_err(|e| e.to_string())?;
         Ok(())
+    }
+}
+
+// ============================================================
+// CLI (`bootpilot`) Detection & PATH Installation
+// ============================================================
+
+fn cli_binary_name() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "bootpilot.exe"
+    } else {
+        "bootpilot"
+    }
+}
+
+fn detect_bundled_cli() -> Option<PathBuf> {
+    let bin_name = cli_binary_name();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.is_file() {
+                return Some(sibling);
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(appdir) = std::env::var("APPDIR") {
+            let candidate = PathBuf::from(appdir).join("usr/bin").join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+fn find_cli_in_path() -> Option<PathBuf> {
+    let bin_name = cli_binary_name();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        if let Ok(out) = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-Command",
+                "[Environment]::GetEnvironmentVariable('Path', 'User')",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        {
+            if out.status.success() {
+                let raw = String::from_utf8_lossy(&out.stdout);
+                for dir in raw.trim().split(';').filter(|s| !s.trim().is_empty()) {
+                    let candidate = PathBuf::from(dir.trim()).join(bin_name);
+                    if candidate.is_file() {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        for fallback_dir in ["/usr/bin", "/usr/local/bin"] {
+            let candidate = Path::new(fallback_dir).join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            let candidate = PathBuf::from(home).join(".local/bin").join(bin_name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+
+    None
+}
+
+pub fn get_cli_status() -> CliStatus {
+    let resolved = find_cli_in_path();
+    let bundled = detect_bundled_cli();
+    let in_path = resolved.is_some();
+    let detail = if let Some(ref p) = resolved {
+        format!("Ready at {}", p.display())
+    } else if let Some(ref b) = bundled {
+        format!("Bundled at {} (not yet in PATH)", b.display())
+    } else {
+        "CLI binary not detected in PATH or app directory".to_string()
+    };
+
+    CliStatus {
+        in_path,
+        resolved_path: resolved.map(|p| p.to_string_lossy().to_string()),
+        bundled_path: bundled.map(|p| p.to_string_lossy().to_string()),
+        detail,
+    }
+}
+
+pub fn install_cli_to_path() -> Result<CliStatus, String> {
+    let bundled = detect_bundled_cli()
+        .or_else(find_cli_in_path)
+        .ok_or_else(|| {
+            "Bundled `bootpilot` CLI executable was not found alongside BootPilot.".to_string()
+        })?;
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let dir = bundled
+            .parent()
+            .ok_or_else(|| "Unable to determine CLI directory".to_string())?;
+        let dir_str = dir.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "$dir = '{dir_str}'.TrimEnd('\\'); \
+             $cur = [Environment]::GetEnvironmentVariable('Path', 'User'); \
+             $parts = @(); \
+             if ($cur) {{ $parts = $cur.Split(';') | Where-Object {{ $_ -and $_.Trim() -ne '' }} }}; \
+             if (-not ($parts | Where-Object {{ $_.TrimEnd('\\') -ieq $dir }})) {{ \
+               [Environment]::SetEnvironmentVariable('Path', (($parts + $dir) -join ';'), 'User') \
+             }}"
+        );
+        let out = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle",
+                "Hidden",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                &script,
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "Failed to update Windows User PATH".to_string()
+            } else {
+                err
+            });
+        }
+        Ok(get_cli_status())
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::var("HOME")
+            .map_err(|_| "Unable to determine HOME directory".to_string())?;
+        let target_dir = PathBuf::from(home).join(".local/bin");
+        fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+        let target_path = target_dir.join("bootpilot");
+        if bundled != target_path {
+            fs::copy(&bundled, &target_path).map_err(|e| e.to_string())?;
+        }
+        fs::set_permissions(&target_path, fs::Permissions::from_mode(0o755))
+            .map_err(|e| e.to_string())?;
+        Ok(get_cli_status())
     }
 }

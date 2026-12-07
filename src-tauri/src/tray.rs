@@ -1,10 +1,12 @@
-use bootpilot_core::{BootBackend, BootState};
+use bootpilot_core::{BootBackend, BootState, OsBootError};
 use std::sync::Arc;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, Runtime, Wry};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Wry};
 
 pub const TRAY_ID: &str = "main-tray";
+pub const EVENT_STATE_CHANGED: &str = "bootpilot://state-changed";
+pub const EVENT_TRAY_ERROR: &str = "bootpilot://tray-error";
 
 pub fn setup_tray(app: &AppHandle<Wry>, backend: Arc<dyn BootBackend>) -> tauri::Result<()> {
     let state = backend.read_state().ok();
@@ -29,18 +31,33 @@ pub fn setup_tray(app: &AppHandle<Wry>, backend: Arc<dyn BootBackend>) -> tauri:
                 app.exit(0);
             } else if id == "refresh_tray" {
                 refresh_tray_from_backend(app, backend_for_menu.as_ref());
+                let _ = app.emit(EVENT_STATE_CHANGED, "tray_refresh");
             } else if id == "clear_next" {
-                let _ = backend_for_menu.clear_boot_next();
-                refresh_tray_from_backend(app, backend_for_menu.as_ref());
+                match backend_for_menu.clear_boot_next() {
+                    Ok(()) => {
+                        refresh_tray_from_backend(app, backend_for_menu.as_ref());
+                        let _ = app.emit(EVENT_STATE_CHANGED, "tray_clear_next");
+                    }
+                    Err(err) => {
+                        notify_tray_error(app, &err);
+                    }
+                }
             } else if id == "reboot_firmware" {
-                let _ = backend_for_menu.reboot_to_firmware();
+                if let Err(err) = backend_for_menu.reboot_to_firmware() {
+                    notify_tray_error(app, &err);
+                }
             } else if let Some(boot_id) = id.strip_prefix("switch:") {
-                if backend_for_menu.set_boot_next(boot_id).is_ok() {
-                    let _ = backend_for_menu.reboot_now();
-                    refresh_tray_from_backend(app, backend_for_menu.as_ref());
-                } else {
-                    // Elevation or permission error: bring window forward so user sees details
-                    show_main_window(app);
+                match backend_for_menu
+                    .set_boot_next(boot_id)
+                    .and_then(|()| backend_for_menu.reboot_now())
+                {
+                    Ok(()) => {
+                        refresh_tray_from_backend(app, backend_for_menu.as_ref());
+                        let _ = app.emit(EVENT_STATE_CHANGED, "tray_switch");
+                    }
+                    Err(err) => {
+                        notify_tray_error(app, &err);
+                    }
                 }
             }
         })
@@ -71,6 +88,11 @@ pub fn refresh_tray(app: &AppHandle<Wry>, state: &BootState) {
             let _ = tray.set_menu(Some(menu));
         }
     }
+}
+
+fn notify_tray_error(app: &AppHandle<Wry>, err: &OsBootError) {
+    show_main_window(app);
+    let _ = app.emit(EVENT_TRAY_ERROR, err.to_payload());
 }
 
 fn show_main_window<R: Runtime>(app: &AppHandle<R>) {

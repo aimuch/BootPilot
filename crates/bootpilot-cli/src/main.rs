@@ -131,9 +131,13 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             if json_mode {
+                let payload = err.to_payload();
                 let err_json = serde_json::json!({
                     "ok": false,
-                    "error": err.to_string(),
+                    "code": payload.code,
+                    "error": payload.message,
+                    "recoverable": payload.recoverable,
+                    "hint": payload.hint,
                 });
                 eprintln!("{}", serde_json::to_string_pretty(&err_json).unwrap_or_default());
             } else {

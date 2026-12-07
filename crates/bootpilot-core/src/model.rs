@@ -250,4 +250,86 @@ pub enum OsBootError {
     Json(#[from] serde_json::Error),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorPayload {
+    pub code: String,
+    pub message: String,
+    pub recoverable: bool,
+    pub hint: Option<String>,
+}
+
+impl OsBootError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::InvalidBootId(_) => "invalid_boot_id",
+            Self::EntryNotFound(_) => "entry_not_found",
+            Self::AmbiguousTarget(_, _) => "ambiguous_target",
+            Self::CannotDeleteCurrent(_) => "cannot_delete_current",
+            Self::ElevationRequired(_) => "elevation_required",
+            Self::Unsupported(_) => "unsupported",
+            Self::CommandFailed { .. } => "command_failed",
+            Self::ParseError(_) => "parse_error",
+            Self::Io(_) => "io_error",
+            Self::Json(_) => "json_error",
+        }
+    }
+
+    pub fn is_recoverable(&self) -> bool {
+        matches!(
+            self,
+            Self::ElevationRequired(_)
+                | Self::CannotDeleteCurrent(_)
+                | Self::InvalidBootId(_)
+                | Self::EntryNotFound(_)
+                | Self::AmbiguousTarget(_, _)
+        )
+    }
+
+    pub fn recovery_hint(&self) -> Option<&'static str> {
+        match self {
+            Self::ElevationRequired(_) => Some(
+                "Relaunch BootPilot as Administrator on Windows, or configure sudoers / authenticate via pkexec on Linux.",
+            ),
+            Self::CannotDeleteCurrent(_) => {
+                Some("Boot into another OS before deleting this entry, or pass force=true.")
+            }
+            Self::Unsupported(_) => Some(
+                "Verify this machine booted in UEFI mode and required platform utilities (e.g. efibootmgr) are installed.",
+            ),
+            Self::AmbiguousTarget(_, _) => {
+                Some("Specify an exact 4-digit hex Boot ID (e.g. 0003).")
+            }
+            _ => None,
+        }
+    }
+
+    pub fn to_payload(&self) -> ErrorPayload {
+        ErrorPayload {
+            code: self.code().to_string(),
+            message: self.to_string(),
+            recoverable: self.is_recoverable(),
+            hint: self.recovery_hint().map(str::to_string),
+        }
+    }
+}
+
 pub type Result<T> = std::result::Result<T, OsBootError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn error_payload_preserves_structured_code_and_hint() {
+        let err = OsBootError::ElevationRequired("admin needed".to_string());
+        let payload = err.to_payload();
+        assert_eq!(payload.code, "elevation_required");
+        assert!(payload.recoverable);
+        assert!(payload.hint.is_some());
+        assert!(payload.message.contains("admin needed"));
+
+        let io_err = OsBootError::Unsupported("legacy bios".to_string());
+        assert_eq!(io_err.code(), "unsupported");
+        assert!(!io_err.is_recoverable());
+    }
+}

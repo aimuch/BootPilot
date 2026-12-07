@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="BootPilotPathEnv" Guid="7E93F4A2-8C5B-4D1E-9B6A-3F2E8D4C1A95">
+        <CreateFolder />
+        <Environment
+          Id="BootPilotSystemPath"
+          Name="PATH"
+          Value="[INSTALLDIR]"
+          Permanent="no"
+          Part="last"
+          Action="set"
+          System="yes"
+        />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

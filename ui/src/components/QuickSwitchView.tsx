@@ -215,6 +215,7 @@ export function QuickSwitchView({
               return (
                 <div
                   key={entry.id}
+                  data-testid={`os-card-${entry.id}`}
                   className={`group relative flex flex-col justify-between overflow-hidden rounded-2xl p-5.5 transition-all duration-200 hover:-translate-y-0.5 ${theme.cardClass}`}
                 >
                   {/* Top subtle color edge */}
@@ -310,21 +311,23 @@ export function QuickSwitchView({
                   <div className="mt-4 flex flex-wrap items-center gap-2">
                     <button
                       type="button"
+                      data-testid={`btn-reboot-${entry.id}`}
                       disabled={busy || !entry.active}
                       onClick={() => onRequestRebootTo(entry)}
-                      className={`inline-flex flex-1 items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-[13px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
+                      className={`inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2.5 text-[13px] font-semibold transition-all disabled:cursor-not-allowed disabled:opacity-45 ${
                         isCurrent ? "bp-btn-ghost" : theme.primaryBtn
                       }`}
                     >
-                      <Power className="h-4 w-4" />
+                      <Power className="h-4 w-4 shrink-0" />
                       <span>{isCurrent ? t.btnRebootCurrent : t.btnRebootInto}</span>
                     </button>
 
                     <button
                       type="button"
+                      data-testid={`btn-next-${entry.id}`}
                       disabled={busy || !entry.active}
                       onClick={() => onSetBootNextOnly(entry)}
-                      className="bp-btn-ghost rounded-xl px-3 py-2.5 text-xs font-medium disabled:opacity-45"
+                      className="bp-btn-ghost whitespace-nowrap rounded-xl px-3 py-2.5 text-xs font-medium disabled:opacity-45"
                     >
                       {t.btnNextOnly}
                     </button>
@@ -332,9 +335,10 @@ export function QuickSwitchView({
                     {!isDefault && (
                       <button
                         type="button"
+                        data-testid={`btn-default-${entry.id}`}
                         disabled={busy}
                         onClick={() => onSetDefault(entry)}
-                        className="bp-badge-amber rounded-xl px-3 py-2.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-45"
+                        className="bp-badge-amber whitespace-nowrap rounded-xl px-3 py-2.5 text-xs font-medium transition hover:opacity-90 disabled:opacity-45"
                       >
                         {t.btnSetDefault}
                       </button>
