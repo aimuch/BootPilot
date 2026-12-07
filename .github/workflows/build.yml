@@ -54,7 +54,8 @@ jobs:
           NO_STRIP: "true"
         run: |
           npx --yes @tauri-apps/cli@2 build --config src-tauri/tauri.bundle.conf.json --bundles deb,appimage
-          dpkg-deb -c target/release/bundle/deb/*.deb | grep -E '/usr/bin/bootpilot$'
+          dpkg-deb -c target/release/bundle/deb/*.deb
+          dpkg-deb -c target/release/bundle/deb/*.deb | grep -E '(^|[[:space:]./])usr/bin/bootpilot$'
       - uses: actions/upload-artifact@v4
         with:
           name: bootpilot-linux-x64
